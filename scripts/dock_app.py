@@ -105,7 +105,8 @@ I18N: Dict[str, Dict[str, str]] = {
         "ed_save": "Save Profile",
         "ed_close": "Done",
         "notif_on": "{name} Online",
-        "notif_on_body": "Ready at {api} ({ctx}). OpenCode synced.",
+        "notif_on_body": "Web Chat: {web} ({ctx}). OpenCode synced.",
+        "notif_on_body_headless": "API ready on port {port} ({ctx}). OpenCode synced.",
         "notif_off": "Engine Offline",
         "notif_off_body": "GPU VRAM and RAM released.",
         "notif_fail": "Failed to start {name}",
@@ -147,7 +148,8 @@ I18N: Dict[str, Dict[str, str]] = {
         "ed_save": "Salvar Perfil",
         "ed_close": "Concluir",
         "notif_on": "{name} Online",
-        "notif_on_body": "Pronto em {api} ({ctx}). OpenCode sincronizado.",
+        "notif_on_body": "Web Chat: {web} ({ctx}). OpenCode sincronizado.",
+        "notif_on_body_headless": "API pronta na porta {port} ({ctx}). OpenCode sincronizado.",
         "notif_off": "Motor Desligado",
         "notif_off_body": "VRAM e RAM liberadas.",
         "notif_fail": "Falha ao iniciar {name}",
@@ -1660,6 +1662,7 @@ def run_dock(
             it_quit.connect("activate", self.on_quit)
             menu.append(it_quit)
             menu.show_all()
+            self._menu = menu
             self.indicator.set_menu(menu)
             # Middle-click (scroll wheel click) on tray icon toggles Glass Panel open/closed!
             self.indicator.set_secondary_activate_target(it_open)
@@ -1742,10 +1745,12 @@ def run_dock(
                     prof, ctx, tstate, on_status=lambda _s: GLib.idle_add(self._on_lifecycle_change)
                 )
                 if ok:
-                    send_notification(
-                        tr["notif_on"].format(name=prof.name),
-                        tr["notif_on_body"].format(api=prof.resolve_url(prof.api_base_url), ctx=format_ctx_short(ctx)),
-                    )
+                    web_url = prof.resolve_url(prof.web_url).strip() if prof.web_url else ""
+                    if web_url:
+                        body = tr["notif_on_body"].format(web=web_url, ctx=format_ctx_short(ctx))
+                    else:
+                        body = tr["notif_on_body_headless"].format(port=prof.port, ctx=format_ctx_short(ctx))
+                    send_notification(tr["notif_on"].format(name=prof.name), body)
                 elif msg != "Cancelled":
                     send_notification(tr["notif_fail"].format(name=prof.name), msg)
                 GLib.idle_add(self._on_lifecycle_change)
@@ -1883,13 +1888,17 @@ def run_dock(
         def on_quit(self, _item: Any) -> None:
             if self.mgr.is_managed_running():
                 self.mgr.stop_sync(wait_vram=False)
-            PID_PATH.unlink(missing_ok=True)
+            try:
+                if PID_PATH.is_file() and PID_PATH.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                    PID_PATH.unlink(missing_ok=True)
+            except Exception:
+                pass
             Gtk.main_quit()
 
     app = LocalLLMDockApp()
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, lambda: (app.panel.toggle_visibility(), True)[1])
-    signal.signal(signal.SIGINT, lambda *_: app.on_quit(None))
-    signal.signal(signal.SIGTERM, lambda *_: app.on_quit(None))
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, lambda: (app.on_quit(None), False)[1])
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda: (app.on_quit(None), False)[1])
     Gtk.main()
     if lock_fh is not None:
         lock_fh.close()
