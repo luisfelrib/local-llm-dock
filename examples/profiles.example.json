@@ -164,6 +164,82 @@
         "fallback_model_id": "qwen4-35b-a3b",
         "output_limit": 32768
       }
+    },
+    {
+      "id": "muse-glimmer-1.5",
+      "name": "Muse 1.5 · 30B",
+      "subtitle": "ISTA-DASLab GSQ-RCO IQ2_XS + DFlash-2 (8/8 Code)",
+      "repo_url": "https://huggingface.co/ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF",
+      "accent": "#34d399",
+      "working_dir": "~/projects/qwen4-turing-lab",
+      "host": "127.0.0.1",
+      "port": 8081,
+      "health_url": "http://127.0.0.1:{port}/health",
+      "models_url": "http://127.0.0.1:{port}/v1/models",
+      "api_base_url": "http://127.0.0.1:{port}/v1",
+      "web_url": "http://127.0.0.1:{port}",
+      "start_cmd": [
+        "python3",
+        "scripts/run_safe.py",
+        "--mode",
+        "server",
+        "--engine",
+        "llama.cpp",
+        "--model",
+        "models/Muse-Glimmer-1.5-30B-GSQ-RCO/Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_XS.gguf",
+        "--port",
+        "{port}",
+        "--strict-port",
+        "--ctx",
+        "{ctx}",
+        "--kv-profile",
+        "q4_0",
+        "--extra-args",
+        "--model-draft models/Muse-Glimmer-1.5-30B-GSQ-RCO/dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf -ngld 99 --spec-type draft-dflash --spec-draft-n-max 15 --spec-draft-type-k q4_0 --spec-draft-type-v q4_0 -np 1 --reasoning-effort {reasoning} --alias muse-glimmer-1.5-30b"
+      ],
+      "web_companion_cmd": [],
+      "default_ctx": 131072,
+      "presets": [
+        {
+          "id": "64k",
+          "label": "64K",
+          "ctx": 65536,
+          "speed_hint": "~50-89 t/s",
+          "note": "Q4 KV + DFlash-2 · Max Free VRAM"
+        },
+        {
+          "id": "128k",
+          "label": "128K",
+          "ctx": 131072,
+          "speed_hint": "~50-84 t/s",
+          "note": "Q4 KV · 95K Filled PASS (60.5 t/s)"
+        },
+        {
+          "id": "192k",
+          "label": "192K",
+          "ctx": 196608,
+          "speed_hint": "~50-60 t/s",
+          "note": "Q4 KV · Max 12 GB Ctx"
+        }
+      ],
+      "toggles": [
+        {
+          "key": "reasoning",
+          "label": "Deep Reasoning (High)",
+          "description": "OFF = low (fast, 8/8 coding) · ON = high (deepest reasoning)",
+          "default": false,
+          "on_value": "high",
+          "off_value": "low",
+          "sync_opencode_vision": false
+        }
+      ],
+      "opencode": {
+        "enabled": true,
+        "provider_key": "local-llm",
+        "model_id": "muse-glimmer-1.5-30b",
+        "fallback_model_id": "muse-glimmer-1.5-30b",
+        "output_limit": 32768
+      }
     }
   ],
   "selections": {}

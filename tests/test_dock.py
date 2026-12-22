@@ -151,6 +151,16 @@ class TestLocalLLMDock(unittest.TestCase):
         self.assertIsNone(mgr.running_profile_id)
         self.assertFalse(mgr.is_managed_running())
 
+    def test_examples_profiles_includes_muse_glimmer_1_5(self) -> None:
+        ex_path = REPO_ROOT / "examples" / "profiles.example.json"
+        store = dc.load_dock_store(ex_path)
+        muse = store.get_profile("muse-glimmer-1.5")
+        self.assertEqual(muse.id, "muse-glimmer-1.5")
+        self.assertEqual(muse.default_ctx, 131072)
+        cmd = dc.render_command(muse.start_cmd, muse, ctx=131072, toggle_state={"reasoning": True})
+        self.assertIn("--reasoning-effort high", " ".join(cmd))
+        self.assertIn("--kv-profile", cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

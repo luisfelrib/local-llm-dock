@@ -306,7 +306,7 @@ class DockEngineManager:
                     self.last_error = msg
                     return False, msg
                 st, mid = probe_profile(profile, timeout_s=0.8)
-                if st in ("idle", "busy"):
+                if st == "idle":
                     ready_model = mid
                     ready = True
                     break
