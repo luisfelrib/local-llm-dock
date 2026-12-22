@@ -1,8 +1,32 @@
-# local-llm-dock
+<div align="center">
 
-**A lightweight, zero-pip, multi-engine Dark Glass Control Center & System Tray for your local LLM home lab on Linux (Ubuntu / GNOME).**
+<img src="docs/assets/banner.svg" alt="local-llm-dock — Multi-Engine Dark Glass Control Center" width="880" />
 
-Instead of hardcoding a desktop tray into every inference repository, `local-llm-dock` acts as your single configurable dock in the top bar: plug in as many local LLM servers as you want — **JetBrains Strata**, **mainline `llama.cpp`**, **`ik_llama.cpp`**, **vLLM**, or any custom OpenAI-compatible CLI — edit their working directory, context presets, measured `tok/s` badges, and toggles right inside the UI, and switch between them in one click with automatic GPU VRAM handoff and OpenCode sync.
+<br/><br/>
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-34d399?style=for-the-badge)](LICENSE)
+[![GTK3 + Stdlib](https://img.shields.io/badge/GTK3_Native-Zero_Pip_Deps-6366f1?style=for-the-badge&logo=python&logoColor=white)](scripts/dock_app.py)
+[![Desktop](https://img.shields.io/badge/Ubuntu_%2F_GNOME-System_Tray-3b82f6?style=for-the-badge&logo=ubuntu&logoColor=white)](scripts/dock_app.py)
+[![OpenCode Sync](https://img.shields.io/badge/OpenCode_v2-Auto_Sync-10b981?style=for-the-badge)](scripts/dock_config.py)
+
+<p>
+  <strong>A lightweight, zero-pip, multi-engine Dark Glass Control Center &amp; System Tray for your local LLM home lab on Linux.</strong><br/>
+  Plug in <strong>JetBrains Strata</strong>, <strong><code>llama.cpp</code></strong>, <strong><code>ik_llama.cpp</code></strong>, <strong>vLLM</strong>, or any custom server — switch engines in 1 click with automatic GPU VRAM handoff &amp; OpenCode sync.
+</p>
+
+<p>
+  <a href="#companion-inference-labs-plug--play">Companion Labs</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#what-it-does">Features</a> ·
+  <a href="#writing-a-dock-profilejson-for-your-own-lab">Custom Profiles</a> ·
+  <a href="#key-make-commands">Commands</a>
+</p>
+
+</div>
+
+---
+
+Instead of hardcoding a desktop tray into every inference repository, `local-llm-dock` acts as your single configurable dock in the top bar: edit each engine's working directory, start command, context presets, measured `tok/s` badges, and toggles right inside the UI, and switch between them cleanly without ever fighting over GPU VRAM.
 
 <p align="center">
   <img src="docs/assets/dock-glass-panel.png" alt="local-llm-dock Glass Control Center showing multi-engine profile switcher, context presets with measured tok/s, Vision toggle, live GPU VRAM/temp & RAM telemetry, and shared models directory" width="430" />

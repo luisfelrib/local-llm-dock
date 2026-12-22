@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 200" width="900" height="200" role="img" aria-label="local-llm-dock banner">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b0e1c"/>
+      <stop offset="50%" stop-color="#131932"/>
+      <stop offset="100%" stop-color="#101f2d"/>
+    </linearGradient>
+    <radialGradient id="glowL" cx="20%" cy="28%" r="55%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowR" cx="82%" cy="76%" r="50%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8b5cf6"/>
+      <stop offset="50%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="borderGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.72"/>
+      <stop offset="50%" stop-color="#3b82f6" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0.72"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="2" y="2" width="896" height="196" rx="20" fill="url(#bg)" stroke="url(#borderGrad)" stroke-width="1.5"/>
+  <rect x="2" y="2" width="896" height="196" rx="20" fill="url(#glowL)"/>
+  <rect x="2" y="2" width="896" height="196" rx="20" fill="url(#glowR)"/>
+
+  <!-- Emblem: Glass dock pill + live ON toggle -->
+  <rect x="44" y="52" width="96" height="96" rx="24" fill="#131c36" stroke="url(#accent)" stroke-width="2"/>
+  <rect x="60" y="83" width="64" height="34" rx="17" fill="url(#accent)"/>
+  <circle cx="107" cy="100" r="12" fill="#f8fafc"/>
+  <circle cx="76" cy="100" r="4" fill="#ecfeff" fill-opacity="0.85"/>
+
+  <!-- Title & Subtitle -->
+  <text x="166" y="94" fill="#f8fafc" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Ubuntu, sans-serif" font-size="40" font-weight="800" letter-spacing="-0.8">local-llm-dock</text>
+  <text x="168" y="126" fill="#cbd5e1" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Ubuntu, sans-serif" font-size="16.5" font-weight="500">Multi-Engine Dark Glass Control Center for Local LLM Home Labs</text>
+
+  <!-- Feature Pills -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, 'Ubuntu Mono', monospace" font-size="12" font-weight="700">
+    <rect x="168" y="144" width="150" height="26" rx="13" fill="#6366f1" fill-opacity="0.18" stroke="#818cf8" stroke-opacity="0.52"/>
+    <text x="243" y="161" fill="#c7d2fe" text-anchor="middle">GTK3 · Zero Pip</text>
+
+    <rect x="328" y="144" width="166" height="26" rx="13" fill="#3b82f6" fill-opacity="0.16" stroke="#60a5fa" stroke-opacity="0.50"/>
+    <text x="411" y="161" fill="#bfdbfe" text-anchor="middle">Exclusive GPU Switch</text>
+
+    <rect x="504" y="144" width="142" height="26" rx="13" fill="#10b981" fill-opacity="0.15" stroke="#34d399" stroke-opacity="0.50"/>
+    <text x="575" y="161" fill="#a7f3d0" text-anchor="middle">OpenCode Sync</text>
+
+    <rect x="656" y="144" width="142" height="26" rx="13" fill="#22d3ee" fill-opacity="0.14" stroke="#22d3ee" stroke-opacity="0.48"/>
+    <text x="727" y="161" fill="#a5f3fc" text-anchor="middle">1-Click Lab Import</text>
+  </g>
+</svg>
