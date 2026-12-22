@@ -29,11 +29,12 @@
   <rect x="2" y="2" width="896" height="196" rx="20" fill="url(#glowL)"/>
   <rect x="2" y="2" width="896" height="196" rx="20" fill="url(#glowR)"/>
 
-  <!-- Emblem: Glass dock pill + live ON toggle -->
-  <rect x="44" y="52" width="96" height="96" rx="24" fill="#131c36" stroke="url(#accent)" stroke-width="2"/>
-  <rect x="60" y="83" width="64" height="34" rx="17" fill="url(#accent)"/>
-  <circle cx="107" cy="100" r="12" fill="#f8fafc"/>
-  <circle cx="76" cy="100" r="4" fill="#ecfeff" fill-opacity="0.85"/>
+  <!-- Emblem: Twin hi-tech cyber-prisms + core spark (matching tray icon) -->
+  <rect x="44" y="52" width="96" height="96" rx="24" fill="#10182e" stroke="url(#accent)" stroke-width="2"/>
+  <polygon points="99,66 131,100 99,134 88,122 108,100 88,78" fill="#10b981"/>
+  <polygon points="86,62 117,100 86,138 55,100" fill="url(#accent)"/>
+  <polygon points="86,82 101,100 86,118 71,100" fill="#10182e"/>
+  <path d="M86 90 L89 97 L96 100 L89 103 L86 110 L83 103 L76 100 L83 97 Z" fill="#f8fafc"/>
 
   <!-- Title & Subtitle -->
   <text x="166" y="94" fill="#f8fafc" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Ubuntu, sans-serif" font-size="40" font-weight="800" letter-spacing="-0.8">local-llm-dock</text>

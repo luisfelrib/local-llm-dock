@@ -193,128 +193,139 @@ def _draw_four_point_star(
     draw.polygon(pts, fill=fill)
 
 
+def _draw_gradient_polygon(
+    base_img: Any,
+    pts: List[tuple[float, float]],
+    c0: tuple[int, int, int, int],
+    c1: tuple[int, int, int, int],
+    vertical: bool = False,
+) -> Any:
+    """Composite a smooth linear-gradient polygon onto base_img (supersampled crisp edges)."""
+    from PIL import Image, ImageDraw  # type: ignore
+
+    w, h = base_img.size
+    mask = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(mask).polygon(pts, fill=255)
+    grad = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    gdraw = ImageDraw.Draw(grad)
+    span = h if vertical else w
+    for i in range(span):
+        t = i / float(max(1, span - 1))
+        col = (
+            int(c0[0] + (c1[0] - c0[0]) * t),
+            int(c0[1] + (c1[1] - c0[1]) * t),
+            int(c0[2] + (c1[2] - c0[2]) * t),
+            int(c0[3] + (c1[3] - c0[3]) * t),
+        )
+        if vertical:
+            gdraw.line([(0, i), (w, i)], fill=col)
+        else:
+            gdraw.line([(i, 0), (i, h)], fill=col)
+    grad.putalpha(mask)
+    return Image.alpha_composite(base_img, grad)
+
+
 def _render_dock_logo(state: str, frame: int = 0, size: int = 64) -> Any:
     """
-    Render the custom Local LLM Dock emblem at 256x256 and downsample via LANCZOS:
-      - Dark Glass squircle with glowing aurora ring & inner radial backlight
-      - Central Glass Dock toggle pill (knob left=OFF, center=STARTING, right=ON/BUSY)
-        with a crisp 4-point AI spark inside the knob
-      - Three bottom engine dock LEDs representing multi-engine home-lab switching
-      - Rotating orbital arc during `starting` (4 frames) and pulsing halo during `busy` (2 frames)
+    Render a bold, hi-tech geometric emblem inspired by iconic 22px tray marks (like AnyDesk):
+      - Zero tiny cluttered details that blur away in the GNOME top bar
+      - Interlocked twin cyber-prisms (front solid gradient diamond + rear offset chevron/prism)
+        with a sharp negative-space core spark so the silhouette reads crisply at 16px, 22px, and 128px
+      - State colors:
+          * off      : clean metallic slate/silver
+          * on       : vivid electric cyan -> indigo-violet -> emerald core
+          * starting : 4-frame rotating amber-gold / cyan energy pulse
+          * busy     : 2-frame electric cyan <-> neon violet core pulse
     """
-    from PIL import Image, ImageDraw, ImageFilter  # type: ignore
+    from PIL import Image, ImageDraw  # type: ignore
 
     S = 256
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
 
     palettes: Dict[str, Dict[str, Any]] = {
         "off": {
-            "bg": (16, 22, 36, 255),
-            "ring": (100, 116, 139, 225),
-            "glow": (100, 116, 139, 55),
-            "pill": (38, 49, 71, 255),
-            "pill_outline": (148, 163, 184, 175),
-            "knob": (203, 213, 225, 255),
-            "star": (51, 65, 85, 255),
-            "leds": [(100, 116, 139, 170), (100, 116, 139, 130), (100, 116, 139, 130)],
-            "dot": None,
+            "front0": (148, 163, 184, 245),
+            "front1": (100, 116, 139, 245),
+            "back0": (203, 213, 225, 225),
+            "back1": (148, 163, 184, 225),
+            "core": (241, 245, 249, 240),
+            "cut": (15, 23, 42, 0),
         },
         "starting": {
-            "bg": (24, 20, 22, 255),
-            "ring": (251, 191, 36, 255),
-            "glow": (245, 158, 11, 155),
-            "pill": (120, 72, 24, 255),
-            "pill_outline": (253, 224, 71, 235),
-            "knob": (254, 243, 199, 255),
-            "star": (217, 119, 6, 255),
-            "leds": [(251, 191, 36, 255), (56, 189, 248, 185), (167, 139, 250, 185)],
-            "dot": (251, 191, 36, 255),
+            "front0": (251, 191, 36, 255) if frame % 2 == 0 else (245, 158, 11, 255),
+            "front1": (249, 115, 22, 255) if frame % 2 == 0 else (251, 191, 36, 255),
+            "back0": (56, 189, 248, 255) if frame in (1, 2) else (253, 224, 71, 255),
+            "back1": (245, 158, 11, 255),
+            "core": (255, 251, 235, 255),
         },
         "on": {
-            "bg": (13, 19, 36, 255),
-            "ring": (99, 102, 241, 255),
-            "glow": (59, 130, 246, 175),
-            "pill": (59, 130, 246, 255),
-            "pill_outline": (103, 232, 249, 245),
-            "knob": (248, 250, 252, 255),
-            "star": (16, 185, 129, 255),
-            "leds": [(52, 211, 153, 255), (96, 165, 250, 220), (167, 139, 250, 210)],
-            "dot": (16, 185, 129, 255),
+            "front0": (34, 211, 238, 255),   # electric cyan
+            "front1": (99, 102, 241, 255),   # vivid indigo-violet
+            "back0": (16, 185, 129, 255),    # bright emerald
+            "back1": (56, 189, 248, 255),    # sky cyan
+            "core": (248, 250, 252, 255),    # crisp white spark
         },
         "busy": {
-            "bg": (11, 24, 44, 255),
-            "ring": (34, 211, 238, 255) if frame % 2 == 0 else (168, 85, 247, 255),
-            "glow": (34, 211, 238, 210) if frame % 2 == 0 else (139, 92, 246, 210),
-            "pill": (14, 165, 233, 255) if frame % 2 == 0 else (124, 58, 237, 255),
-            "pill_outline": (165, 243, 252, 255),
-            "knob": (255, 255, 255, 255),
-            "star": (56, 189, 248, 255) if frame % 2 == 0 else (168, 85, 247, 255),
-            "leds": [(34, 211, 238, 255), (168, 85, 247, 255), (52, 211, 153, 255)],
-            "dot": (56, 189, 248, 255),
+            "front0": (56, 189, 248, 255) if frame % 2 == 0 else (192, 132, 252, 255),
+            "front1": (124, 58, 237, 255) if frame % 2 == 0 else (34, 211, 238, 255),
+            "back0": (34, 211, 238, 255) if frame % 2 == 0 else (52, 211, 153, 255),
+            "back1": (168, 85, 247, 255) if frame % 2 == 0 else (59, 130, 246, 255),
+            "core": (255, 255, 255, 255),
         },
     }
     p = palettes.get(state, palettes["on"])
 
-    # 1. Glass squircle body
-    pad = 18
-    draw.rounded_rectangle((pad, pad, S - pad, S - pad), radius=58, fill=p["bg"], outline=p["ring"], width=10)
+    # Geometric twin-prism mark (bold, high-contrast silhouette inspired by AnyDesk)
+    # 1. Rear-right dynamic chevron (representing hot-swappable engine dock)
+    shift = (0, 6, 12, 6)[frame % 4] if state == "starting" else (4 if (state == "busy" and frame % 2 == 1) else 0)
+    rear_outer = [
+        (146 + shift, 34),
+        (238 + min(8, shift), 128),
+        (146 + shift, 222),
+        (114 + shift, 190),
+        (174 + shift, 128),
+        (114 + shift, 66),
+    ]
+    img = _draw_gradient_polygon(img, rear_outer, p["back0"], p["back1"], vertical=True)
 
-    # 2. Inner aurora glow
-    glow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(glow)
-    gd.ellipse((44, 38, S - 44, S - 52), fill=p["glow"])
-    if state in ("on", "busy"):
-        gd.ellipse((116, 112, S - 32, S - 32), fill=(16, 185, 129, 135))
-    glow = glow.filter(ImageFilter.GaussianBlur(radius=24))
-    img = Image.alpha_composite(img, glow)
+    # 2. Front-left bold diamond prism (core AI compute node)
+    front_diamond = [
+        (106, 24),
+        (194, 128),
+        (106, 232),
+        (18, 128),
+    ]
+    img = _draw_gradient_polygon(img, front_diamond, p["front0"], p["front1"], vertical=False)
+
+    # 3. Sharp negative-space inner diamond cutout + luminous center spark (ultra legible at 22px!)
+    draw = ImageDraw.Draw(img)
+    inner_cut = [
+        (106, 76),
+        (150, 128),
+        (106, 180),
+        (62, 128),
+    ]
+    # Clear alpha inside the diamond cutout so dark/light panels show cleanly through
+    cut_mask = Image.new("L", (S, S), 255)
+    ImageDraw.Draw(cut_mask).polygon(inner_cut, fill=0)
+    r_ch, g_ch, b_ch, a_ch = img.split()
+    from PIL import ImageChops  # type: ignore
+    a_ch = ImageChops.darker(a_ch, cut_mask)
+    img = Image.merge("RGBA", (r_ch, g_ch, b_ch, a_ch))
     draw = ImageDraw.Draw(img)
 
-    # 3. Animated orbital spinner arc during `starting`
+    # Crisp geometric core spark inside the negative-space cavity (rotates/pulses when loading/busy)
+    spark_r = 26.0 if state in ("on", "busy") else (28.0 if (state == "starting" and frame % 2 == 0) else 22.0)
     if state == "starting":
-        start_deg = (frame * 90) % 360
-        draw.arc((36, 36, S - 36, S - 36), start=start_deg, end=start_deg + 140, fill=(253, 224, 71, 255), width=11)
-        draw.arc((36, 36, S - 36, S - 36), start=start_deg + 180, end=start_deg + 275, fill=(56, 189, 248, 230), width=10)
-    elif state == "busy":
-        start_deg = 25 if frame % 2 == 0 else 205
-        draw.arc((36, 36, S - 36, S - 36), start=start_deg, end=start_deg + 130, fill=(103, 232, 249, 240), width=9)
-
-    # 4. Central Glass Dock toggle pill
-    px0, py0, px1, py1 = 52, 74, S - 52, 152
-    draw.rounded_rectangle((px0, py0, px1, py1), radius=39, fill=p["pill"], outline=p["pill_outline"], width=5)
-
-    # Knob position encodes state visually at a glance!
-    if state == "off":
-        kx = px0 + 39
-    elif state == "starting":
-        # Smooth slide across pill on 4 frames
-        offsets = (px0 + 46, S // 2, px1 - 46, S // 2)
-        kx = offsets[frame % 4]
+        # Rotate mini diamond/star 45 deg every frame while loading
+        rot = (frame % 2) * (math.pi / 4.0)
+        pts = [
+            (106 + math.cos(rot + k * math.pi / 2.0) * spark_r, 128 + math.sin(rot + k * math.pi / 2.0) * spark_r)
+            for k in range(4)
+        ]
+        draw.polygon(pts, fill=p["core"])
     else:
-        kx = px1 - 39
-    ky = (py0 + py1) // 2
-    kr = 29
-    draw.ellipse((kx - kr, ky - kr, kx + kr, ky + kr), fill=p["knob"])
-    _draw_four_point_star(draw, float(kx), float(ky), outer_r=17.0, inner_r=5.2, fill=p["star"])
-
-    # Small active spark on opposite end of pill when ON/BUSY
-    if state in ("on", "busy"):
-        draw.ellipse((px0 + 24, ky - 8, px0 + 40, ky + 8), fill=(224, 242, 254, 220))
-
-    # 5. Three bottom multi-engine dock LEDs
-    led_y = 186
-    for idx, lx in enumerate((92, 128, 164)):
-        active_led = (state == "starting" and idx == (frame % 3)) or (state in ("on", "busy") and idx == 0)
-        r = 10 if active_led else 7
-        col = p["leds"][idx]
-        draw.ellipse((lx - r, led_y - r, lx + r, led_y + r), fill=col)
-
-    # 6. Status badge dot in bottom-right corner
-    if p["dot"] is not None:
-        r_dot = 24
-        dx, dy = S - 38, S - 38
-        draw.ellipse((dx - r_dot - 6, dy - r_dot - 6, dx + r_dot + 6, dy + r_dot + 6), fill=(10, 14, 26, 255))
-        draw.ellipse((dx - r_dot, dy - r_dot, dx + r_dot, dy + r_dot), fill=p["dot"])
+        _draw_four_point_star(draw, 106.0, 128.0, outer_r=spark_r, inner_r=spark_r * 0.36, fill=p["core"])
 
     return img.resize((size, size), Image.Resampling.LANCZOS)
 
