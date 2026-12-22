@@ -109,6 +109,9 @@ I18N: Dict[str, Dict[str, str]] = {
         "notif_off": "Engine Offline",
         "notif_off_body": "GPU VRAM and RAM released.",
         "notif_fail": "Failed to start {name}",
+        "notif_ext_title": "{name} is running externally",
+        "notif_ext_body": "Not started by Local LLM Dock (port {port}). Stop it from the process/terminal that launched it.",
+        "tooltip_ext": "Running externally on port {port} (not managed by Local LLM Dock)",
         "notif_copied": "API URL copied",
         "desktop_comment": "Multi-engine Glass Control Center for local LLM labs",
     },
@@ -148,6 +151,9 @@ I18N: Dict[str, Dict[str, str]] = {
         "notif_off": "Motor Desligado",
         "notif_off_body": "VRAM e RAM liberadas.",
         "notif_fail": "Falha ao iniciar {name}",
+        "notif_ext_title": "{name} rodando externamente",
+        "notif_ext_body": "Não foi iniciado pelo Local LLM Dock (porta {port}). Pare-o pelo processo/terminal onde foi aberto.",
+        "tooltip_ext": "Rodando externamente na porta {port} (não gerenciado pelo Local LLM Dock)",
         "notif_copied": "URL da API copiada",
         "desktop_comment": "Painel Glass multi-motor para seus labs de LLM local",
     },
@@ -1449,6 +1455,15 @@ def run_dock(
             self._ignore_master = True
             self.master_sw.set_active(is_this_running)
             self.master_sw.set_state(is_this_running)
+            if state == "stopping":
+                self.master_sw.set_sensitive(False)
+                self.master_sw.set_tooltip_text(None)
+            elif external_online and not is_this_managed:
+                self.master_sw.set_sensitive(False)
+                self.master_sw.set_tooltip_text(tr["tooltip_ext"].format(port=profile.port))
+            else:
+                self.master_sw.set_sensitive(True)
+                self.master_sw.set_tooltip_text(None)
             self._ignore_master = False
 
             if vram_used is not None and vram_tot:
@@ -1581,6 +1596,7 @@ def run_dock(
             self.store = load_dock_store()
             self.mgr = DockEngineManager()
             self.external_online: Dict[str, bool] = {}
+            self._poll_lock = threading.Lock()
             self.settings_open: bool = False
             self._anim_frame: int = 0
             self._last_icon_path: str = ""
@@ -1622,8 +1638,10 @@ def run_dock(
                     badge = "◐ Loading…"
                 elif is_this and self.mgr.state == "stopping":
                     badge = "◐ Stopping…"
-                elif (is_this and self.mgr.state in ("on", "busy")) or ext:
+                elif is_this and self.mgr.state in ("on", "busy"):
                     badge = "● ON"
+                elif ext:
+                    badge = "● EXT"
                 else:
                     badge = "○ OFF"
                 it = Gtk.MenuItem(label=f"{p.name} · [{badge}] (:{p.port})")
@@ -1676,11 +1694,18 @@ def run_dock(
             return True
 
         def _menu_toggle_profile(self, pid: str) -> None:
-            if self.mgr.state == "stopping":
+            cur_state, cur_run_id, _ = self.mgr.snapshot()
+            if cur_state == "stopping":
                 return
             self.select_profile(pid)
-            if self.mgr.running_profile_id == pid and self.mgr.state in ("on", "busy", "starting"):
+            if cur_run_id == pid and cur_state in ("on", "busy", "starting"):
                 self.stop_async()
+            elif self.external_online.get(pid, False):
+                prof = self.store.get_profile(pid)
+                send_notification(
+                    tr["notif_ext_title"].format(name=prof.name),
+                    tr["notif_ext_body"].format(port=prof.port),
+                )
             else:
                 self.start_selected_async()
 
@@ -1713,9 +1738,8 @@ def run_dock(
             tstate = self.store.get_toggle_state(prof)
 
             def _worker() -> None:
-                GLib.idle_add(self._on_lifecycle_change)
                 ok, msg = self.mgr.start_profile_sync(
-                    prof, ctx, tstate, on_status=lambda _s: GLib.idle_add(self._refresh_ui)
+                    prof, ctx, tstate, on_status=lambda _s: GLib.idle_add(self._on_lifecycle_change)
                 )
                 if ok:
                     send_notification(
@@ -1731,9 +1755,9 @@ def run_dock(
         def stop_async(self) -> None:
             def _worker() -> None:
                 GLib.idle_add(self._on_lifecycle_change)
-                self.mgr.stop_sync(wait_vram=False)
-                self.external_online.clear()
-                send_notification(tr["notif_off"], tr["notif_off_body"])
+                stopped = self.mgr.stop_sync(wait_vram=False)
+                if stopped:
+                    send_notification(tr["notif_off"], tr["notif_off_body"])
                 GLib.idle_add(self._on_lifecycle_change)
 
             threading.Thread(target=_worker, daemon=True).start()
@@ -1774,38 +1798,35 @@ def run_dock(
 
         def _poll_tick(self) -> bool:
             def _bg() -> None:
-                _, vu, vt, tc = get_gpu_telemetry()
-                ru, ra, rt = get_ram_telemetry()
-                ext_map: Dict[str, bool] = {}
-                cur_state = self.mgr.state
-                cur_run_id = self.mgr.running_profile_id
-                managed_alive = self.mgr.is_managed_running()
+                if not self._poll_lock.acquire(blocking=False):
+                    return
+                try:
+                    _, vu, vt, tc = get_gpu_telemetry()
+                    ru, ra, rt = get_ram_telemetry()
+                    ext_map: Dict[str, bool] = {}
 
-                # Reconcile if a managed server exited unexpectedly outside stop_sync
-                if cur_state in ("on", "busy") and not managed_alive:
-                    self.mgr.state = "off"
-                    self.mgr.running_profile_id = None
-                    cur_state = "off"
-                    cur_run_id = None
+                    # Reconcile if a managed server exited unexpectedly outside stop_sync
+                    self.mgr.reconcile_exited()
 
-                for p in self.store.profiles:
-                    if cur_run_id == p.id and cur_state in ("starting", "stopping"):
-                        # Never misclassify our own booting/stopping server as an external server
-                        ext_map[p.id] = False
-                        continue
-                    st, mid = probe_profile(p, timeout_s=0.6)
-                    if cur_run_id == p.id and managed_alive:
-                        if st == "busy":
-                            self.mgr.state = "busy"
-                        elif st == "idle" and self.mgr.state in ("on", "busy"):
-                            self.mgr.state = "on"
-                        if mid:
-                            self.mgr.running_model_id = mid
-                        ext_map[p.id] = False
-                    else:
-                        ext_map[p.id] = st in ("idle", "busy")
-                self.external_online = ext_map
-                GLib.idle_add(self._apply_poll, vu, vt, tc, ru, ra, rt)
+                    for p in list(self.store.profiles):
+                        cur_state, cur_run_id, managed_alive = self.mgr.snapshot()
+                        if cur_run_id == p.id and cur_state in ("starting", "stopping"):
+                            # Never misclassify our own booting/stopping server as an external server
+                            ext_map[p.id] = False
+                            continue
+                        is_managed_target = cur_run_id == p.id and managed_alive
+                        st, mid = probe_profile(p, timeout_s=0.6, allow_tcp_busy=is_managed_target)
+                        post_state, post_run_id, post_alive = self.mgr.snapshot()
+                        if post_run_id == p.id and (post_alive or post_state in ("starting", "stopping")):
+                            if post_alive and post_state in ("on", "busy"):
+                                self.mgr.update_live_probe(p.id, st, mid)
+                            ext_map[p.id] = False
+                        else:
+                            ext_map[p.id] = st in ("idle", "busy")
+                    self.external_online = ext_map
+                    GLib.idle_add(self._apply_poll, vu, vt, tc, ru, ra, rt)
+                finally:
+                    self._poll_lock.release()
 
             threading.Thread(target=_bg, daemon=True).start()
             return True

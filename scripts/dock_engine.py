@@ -19,6 +19,7 @@ import socket
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -81,48 +82,130 @@ def is_tcp_open(host: str, port: int, timeout_s: float = 0.25) -> bool:
         return False
 
 
-def probe_profile(profile: EngineProfile, timeout_s: float = 0.9) -> Tuple[str, Optional[str]]:
+def _is_timeout_error(exc: BaseException) -> bool:
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return True
+    if isinstance(exc, urllib.error.URLError):
+        return isinstance(exc.reason, (TimeoutError, socket.timeout))
+    return False
+
+
+def _is_llm_busy_http_error(err: urllib.error.HTTPError) -> bool:
+    """Return True only when an HTTP 503 payload matches a known LLM server busy/loading response."""
+    if getattr(err, "code", None) != 503:
+        return False
+    try:
+        raw = err.read().decode("utf-8", errors="ignore").strip()
+        if not raw:
+            return False
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            return False
+        status_txt = str(data.get("status", "")).lower()
+        err_obj = data.get("error")
+        err_msg = str(err_obj.get("message", "")).lower() if isinstance(err_obj, dict) else str(err_obj or "").lower()
+        err_type = str(err_obj.get("type", "")).lower() if isinstance(err_obj, dict) else ""
+        combined = f"{status_txt} {err_msg} {err_type}"
+        return any(tok in combined for tok in ("loading model", "no slot available", "unavailable_error"))
+    except Exception:
+        return False
+
+
+def _parse_openai_models_response(raw: str) -> Tuple[bool, Optional[str]]:
     """
-    Probe a profile's health and models endpoint.
+    Validate an OpenAI-compatible /v1/models JSON payload.
+    Returns (is_valid_openai_models_payload, first_model_id).
+    """
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return False, None
+    if not isinstance(data, dict):
+        return False, None
+    mdata = data.get("data")
+    if isinstance(mdata, list):
+        if mdata and isinstance(mdata[0], dict) and mdata[0].get("id"):
+            return True, str(mdata[0]["id"])
+        if str(data.get("object", "")).lower() == "list" or "models" in data or mdata == []:
+            return True, None
+    models = data.get("models")
+    if isinstance(models, list) and models and isinstance(models[0], dict):
+        mid = models[0].get("id") or models[0].get("name") or models[0].get("model")
+        if mid:
+            return True, str(mid)
+    return False, None
+
+
+def probe_profile(
+    profile: EngineProfile,
+    timeout_s: float = 0.9,
+    *,
+    allow_tcp_busy: bool = False,
+) -> Tuple[str, Optional[str]]:
+    """
+    Probe a profile's health and models endpoints.
     Returns (status: 'idle' | 'busy' | 'down', live_model_id: Optional[str]).
+
+    Strict validation prevents unrelated HTTP servers listening on the same port
+    (e.g., a dev server on :8080 returning 404 or HTML) from being misclassified
+    as an active LLM engine. `allow_tcp_busy` should ONLY be True when probing
+    a process already owned and confirmed alive by DockEngineManager.
     """
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     health_url = profile.resolve_url(profile.health_url)
-    models_url = profile.resolve_url(profile.models_url)
+    models_url = profile.resolve_url(profile.models_url) if profile.models_url else ""
     status = "down"
     model_id: Optional[str] = None
 
     try:
         with opener.open(health_url, timeout=timeout_s) as resp:
-            if resp.status == 200:
-                status = "idle"
-                raw = resp.read().decode("utf-8", errors="ignore").strip()
-                if raw:
-                    try:
-                        data = json.loads(raw)
-                        if isinstance(data, dict):
-                            if int(data.get("slots_processing", 0) or 0) > 0 or str(data.get("status", "")).lower() == "no slot available":
-                                status = "busy"
-                            mdata = data.get("data")
-                            if isinstance(mdata, list) and mdata and isinstance(mdata[0], dict) and mdata[0].get("id"):
-                                model_id = str(mdata[0]["id"])
-                    except Exception:
-                        pass
-    except Exception:
-        if is_tcp_open(profile.host, profile.port):
+            if resp.status != 200:
+                return "down", None
+            raw = resp.read().decode("utf-8", errors="ignore").strip()
+            if models_url and models_url == health_url:
+                valid_models, model_id = _parse_openai_models_response(raw)
+                if not valid_models:
+                    return "down", None
+            status = "idle"
+            if raw:
+                try:
+                    data = json.loads(raw)
+                    if isinstance(data, dict):
+                        st_txt = str(data.get("status", "")).lower()
+                        if (
+                            int(data.get("slots_processing", 0) or 0) > 0
+                            or st_txt == "no slot available"
+                            or "loading" in st_txt
+                        ):
+                            status = "busy"
+                except Exception:
+                    pass
+    except urllib.error.HTTPError as err:
+        if _is_llm_busy_http_error(err):
+            return "busy", None
+        return "down", None
+    except Exception as exc:
+        if allow_tcp_busy and _is_timeout_error(exc) and is_tcp_open(profile.host, profile.port):
             return "busy", None
         return "down", None
 
-    if status != "down" and model_id is None and models_url != health_url:
+    if status != "down" and models_url and models_url != health_url:
         try:
             with opener.open(models_url, timeout=timeout_s) as resp:
-                if resp.status == 200:
-                    data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-                    mdata = data.get("data") if isinstance(data, dict) else None
-                    if isinstance(mdata, list) and mdata and isinstance(mdata[0], dict) and mdata[0].get("id"):
-                        model_id = str(mdata[0]["id"])
-        except Exception:
-            pass
+                if resp.status != 200:
+                    return "down", None
+                mraw = resp.read().decode("utf-8", errors="ignore").strip()
+                valid_models, model_id = _parse_openai_models_response(mraw)
+                if not valid_models:
+                    return "down", None
+        except urllib.error.HTTPError as err:
+            if _is_llm_busy_http_error(err):
+                return "busy", None
+            return "down", None
+        except Exception as exc:
+            if allow_tcp_busy and _is_timeout_error(exc) and is_tcp_open(profile.host, profile.port):
+                return "busy", None
+            return "down", None
     return status, model_id
 
 
@@ -183,6 +266,38 @@ class DockEngineManager:
         with self._lock:
             return self._proc is not None and self._proc.poll() is None
 
+    def snapshot(self) -> Tuple[str, Optional[str], bool]:
+        """Atomically return (state, running_profile_id, managed_alive)."""
+        with self._lock:
+            alive = self._proc is not None and self._proc.poll() is None
+            return self.state, self.running_profile_id, alive
+
+    def reconcile_exited(self) -> bool:
+        """Reset state to 'off' if a managed server exited unexpectedly outside stop_sync."""
+        with self._lock:
+            alive = self._proc is not None and self._proc.poll() is None
+            if self.state in ("on", "busy") and not alive:
+                self._proc = None
+                self.running_profile_id = None
+                self.running_port = 0
+                self.running_model_id = None
+                self.state = "off"
+                return True
+            return False
+
+    def update_live_probe(self, profile_id: str, status: str, model_id: Optional[str]) -> None:
+        """Apply a live probe result to a currently running managed engine."""
+        with self._lock:
+            alive = self._proc is not None and self._proc.poll() is None
+            if not alive or self.running_profile_id != profile_id or self.state not in ("on", "busy"):
+                return
+            if status == "busy":
+                self.state = "busy"
+            elif status == "idle":
+                self.state = "on"
+            if model_id:
+                self.running_model_id = model_id
+
     def _stop_inner(self, wait_vram: bool = True) -> None:
         with self._lock:
             self.state = "stopping"
@@ -220,14 +335,20 @@ class DockEngineManager:
             self.running_model_id = None
             self.state = "off"
 
-    def stop_sync(self, wait_vram: bool = True) -> None:
+    def stop_sync(self, wait_vram: bool = True) -> bool:
         # Signal any in-progress startup loop to abort immediately, then serialize teardown
         self._cancel_event.set()
         with self._lock:
+            was_active = (
+                self.state in ("on", "busy", "starting")
+                or (self._proc is not None and self._proc.poll() is None)
+                or (self._companion_proc is not None and self._companion_proc.poll() is None)
+            )
             if self.state in ("on", "busy", "starting"):
                 self.state = "stopping"
         with self._lifecycle_lock:
             self._stop_inner(wait_vram=wait_vram)
+        return was_active
 
     def start_profile_sync(
         self,
@@ -257,15 +378,24 @@ class DockEngineManager:
                 self.last_error = msg
                 return False, msg
 
+            target_host = profile.host or "127.0.0.1"
+            if is_tcp_open(target_host, profile.port, timeout_s=0.25):
+                msg = f"Port {profile.port} is already in use by another process."
+                self.last_error = msg
+                return False, msg
+
             log_path = self.log_path_for(profile.id)
             lf = log_path.open("w", encoding="utf-8")
             lf.write(f"[local-llm-dock] cwd={cwd_path}\n[local-llm-dock] cmd={' '.join(argv)}\n\n")
             lf.flush()
 
+            child_env = dict(os.environ)
+            child_env["PYTHONUNBUFFERED"] = "1"
+
             with self._lock:
                 self.running_profile_id = profile.id
                 self.running_port = profile.port
-                self.running_host = profile.host or "127.0.0.1"
+                self.running_host = target_host
                 self.running_ctx = ctx
                 self.running_model_id = None
                 self.state = "starting"
@@ -277,6 +407,7 @@ class DockEngineManager:
                         cwd=str(cwd_path),
                         stdout=lf,
                         stderr=subprocess.STDOUT,
+                        env=child_env,
                         start_new_session=True,
                     )
                 except Exception as exc:
@@ -305,7 +436,7 @@ class DockEngineManager:
                     msg = f"{profile.name} exited early (code {rc}). Check log: {log_path}"
                     self.last_error = msg
                     return False, msg
-                st, mid = probe_profile(profile, timeout_s=0.8)
+                st, mid = probe_profile(profile, timeout_s=0.8, allow_tcp_busy=False)
                 if st == "idle":
                     ready_model = mid
                     ready = True
