@@ -1,0 +1,109 @@
+# local-llm-dock
+
+**A lightweight, zero-pip, multi-engine Dark Glass Control Center & System Tray for your local LLM home lab on Linux (Ubuntu / GNOME).**
+
+Instead of hardcoding a desktop tray into every inference repository, `local-llm-dock` acts as your single configurable dock in the top bar: plug in as many local LLM servers as you want — **JetBrains Strata**, **mainline `llama.cpp`**, **`ik_llama.cpp`**, **vLLM**, or any custom OpenAI-compatible CLI — edit their working directory, context presets, measured `tok/s` badges, and toggles right inside the UI, and switch between them in one click with automatic GPU VRAM handoff and OpenCode sync.
+
+<p align="center">
+  <img src="docs/assets/dock-glass-panel.png" alt="local-llm-dock Glass Control Center showing multi-engine profile switcher, context presets with measured tok/s, Vision toggle, live GPU VRAM/temp & RAM telemetry, and shared models directory" width="430" />
+</p>
+
+---
+
+## Companion Inference Labs (Plug & Play)
+
+`local-llm-dock` doesn't bundle inference binaries or model weights — it orchestrates the server labs you install alongside it. Both sibling labs below ship a ready-to-import `dock-profile.json` manifest and share the same `~/.local/share/llm-models` weights folder with **zero file duplication**:
+
+| Companion Lab | Engine & Strength | Verified Speed (`RTX 3060 12 GB`) | Plug into Dock |
+| :--- | :--- | :--- | :--- |
+| **[strata-lab](https://github.com/luisfelrib/strata-lab)** | **JetBrains Strata + Slim DFlash2** (`SM >= 8.0` RTX, 12–32 GB VRAM, 304K–500K + Vision ON, Dark-Glass Web Chat) | **`116–177 tok/s`** decode · **`1,664–2,318 tok/s`** prefill · **`101 tok/s` @ `328.7K` filled** | `make import-lab LAB=../strata-lab` |
+| **[qwen4-turing-lab](https://github.com/luisfelrib/qwen4-turing-lab)** | **Mainline `llama.cpp` + `ik_llama.cpp`** (6 GB GTX Turing `SM 7.5` to 24 GB RTX & macOS, generic GGUFs, `<100 ms` Cybersec LoRA toggle) | **`68–101 tok/s`** (`12 GB`) · **`38–42 tok/s`** (`6 GB Turing`) | `make import-lab LAB=../qwen4-turing-lab` |
+| **Any Custom Server** | `vLLM`, `ollama`, `llama-server`, custom Python/Docker command | Whatever your server delivers | Click **`⚙ Profiles → + New`** in the Glass Panel |
+
+---
+
+## Quick Start
+
+**Prerequisite (Ubuntu / Debian):**
+```bash
+sudo apt install -y python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1
+```
+
+**Install & plug in your labs:**
+```bash
+git clone https://github.com/luisfelrib/local-llm-dock.git
+cd local-llm-dock
+make install-hooks                       # activate deterministic Git privacy & syntax guard
+make import-lab LAB=../strata-lab        # imports strata-lab/dock-profile.json (1 click)
+make import-lab LAB=../qwen4-turing-lab  # imports qwen4-turing-lab/dock-profile.json (1 click)
+make dock-show                           # launches top-bar icon + opens Glass Control Center
+```
+
+Want it to start quietly next to Wi-Fi on login (0 MB VRAM until flipped ON)?
+```bash
+make install   # creates ~/.config/autostart/local-llm-dock.desktop + app menu launcher
+```
+
+---
+
+## What It Does
+
+1. **Multi-Profile Switcher with Automatic GPU Exclusivity:**
+   - Every profile lives in `~/.config/local-llm-dock/profiles.json` (see [examples/profiles.example.json](examples/profiles.example.json)).
+   - Flipping **ON** `Qwen4 · Strata` while `Qwen4 · llama.cpp` is running automatically terminates the previous server process group, waits cleanly for GPU VRAM to drop, boots the new engine, and spawns its optional Web UI companion (`scripts/web_chat.py` on `:19239` for headless Strata!).
+2. **100% Configurable Right Inside the Panel (`⚙ Profiles`):**
+   - Edit **Profile Name**, **Working Directory**, **Port**, **Web Chat URL**, **Health URL**, **Start Command** (`{port}`, `{ctx}`, `{vision}`, `{cyber}`, or any custom toggle placeholder), **Context Presets** (`label | ctx | speed_hint | note`), and **Toggles** (`key | label | on | off | default | description`).
+   - Add new labs in one click via **`+ Import Lab`** (reads any folder's `dock-profile.json`), duplicate an existing profile (e.g. a second `llama.cpp` profile for a lightweight 9B GGUF), or edit `~/.config/local-llm-dock/profiles.json` directly.
+3. **Automatic OpenCode v2 / v1 Sync:**
+   - Whenever you switch engines, contexts (`128K` ↔ `304K` ↔ `500K`), or Vision (`ON` ↔ `OFF`), `local-llm-dock` updates `~/.config/opencode/opencode.json` (`baseURL`, live `/v1/models` ID, `limit.context`, and `capabilities.input`) so your coding agent tracks the active engine automatically.
+4. **Shared Model Storage Visibility (`~/.local/share/llm-models`):**
+   - Reads and edits `~/.config/local-llm-lab/storage.json` — the shared XDG model folder convention used by `strata-lab` and `qwen4-turing-lab` so GGUF weights, the `10.73 GiB` Engram shard (hardlinked), and `mmproj-BF16.gguf` are stored **once** on disk.
+5. **Zero Bloat & Privacy First:**
+   - Pure Python 3 stdlib + native GTK3 (`~25 MB` RAM idle, `0 MB` VRAM idle — no Electron, no PyQt, no `pip`).
+   - Ships with `scripts/git_guard.py` + `.githooks/` blocking personal paths, secrets, and model binaries.
+
+---
+
+## Writing a `dock-profile.json` for Your Own Lab
+
+Drop a `dock-profile.json` in the root of any local inference repo so `local-llm-dock` can import it with `make import-lab LAB=...` or **`⚙ Profiles → + Import Lab`**:
+
+```json
+{
+  "schema_version": 1,
+  "id": "my-local-model",
+  "name": "Qwen3.5 · 9B",
+  "subtitle": "Fast daily coding model (llama.cpp)",
+  "port": 8081,
+  "health_url": "http://127.0.0.1:{port}/health",
+  "api_base_url": "http://127.0.0.1:{port}/v1",
+  "web_url": "http://127.0.0.1:{port}",
+  "start_cmd": ["llama-server", "-m", "models/Qwen3.5-9B-Q4_K_M.gguf", "--port", "{port}", "-c", "{ctx}", "-ngl", "99"],
+  "default_ctx": 32768,
+  "presets": [
+    {"label": "16K", "ctx": 16384, "speed_hint": "~110 t/s", "note": "Compact"},
+    {"label": "32K", "ctx": 32768, "speed_hint": "~105 t/s", "note": "Daily coding"}
+  ],
+  "toggles": [],
+  "opencode": {"enabled": true, "provider_key": "local-llm", "model_id": "auto"}
+}
+```
+
+---
+
+## Key Make Commands
+
+| Command | Purpose |
+| :--- | :--- |
+| `make dock` / `make dock-show` | Start top-bar tray · start and open the floating Glass Panel immediately |
+| `make import-lab LAB=../strata-lab` | Import a sibling lab's `dock-profile.json` into `~/.config/local-llm-dock/profiles.json` |
+| `make install` / `make uninstall` | Install or remove login autostart (`~/.config/autostart/`) and app menu shortcut |
+| `make screenshot` | Regenerate `docs/assets/dock-glass-panel.png` in English |
+| `make test` | Run pure-stdlib unit tests + `py_compile` |
+| `make install-hooks` / `make privacy-check` | Activate Git privacy/syntax hooks · audit `HEAD` with `scripts/git_guard.py` |
+
+---
+
+## License
+
+MIT ([LICENSE](LICENSE)) — built to pair with **[strata-lab](https://github.com/luisfelrib/strata-lab)** and **[qwen4-turing-lab](https://github.com/luisfelrib/qwen4-turing-lab)**.
