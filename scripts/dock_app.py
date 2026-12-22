@@ -2,19 +2,20 @@
 """
 local-llm-dock — Multi-Engine Glass Control Center & System Tray (Ubuntu / GNOME)
 
-Pure Python 3 stdlib + system GTK3 + AyatanaAppIndicator3 (zero Electron, zero PyQt, zero pip).
+Pure Python 3 stdlib + system GTK3 + AyatanaAppIndicator3 + optional Pillow (zero Electron, zero pip).
 Manages multiple local LLM servers (JetBrains Strata, llama.cpp, ik_llama.cpp, vLLM, or any
 custom OpenAI-compatible command) from a single configurable Dark Glass panel:
 
-  - Multi-profile switcher with automatic GPU VRAM exclusivity (switching engines stops the previous one cleanly)
-  - 100% user-editable profiles (~/.config/local-llm-dock/profiles.json) + 1-click Import from `dock-profile.json`
-  - Customizable context presets (label, ctx, measured tok/s, note) & per-profile toggles (Vision, Cybersec, etc.)
-  - Companion Web UI lifecycle (e.g. automatically launches strata-lab's web_chat.py alongside Strata)
+  - Custom supersampled Glass Dock emblem with animated loading (4-frame) & processing (2-frame) states
+  - Gemini Glass hover illumination (radial violet-blue-cyan light tracking the pointer)
+  - Middle-click (scroll wheel click) on tray icon toggles the panel; clicking outside or Esc closes it
+  - Multi-profile switcher with automatic GPU VRAM exclusivity & companion Web UI lifecycle
+  - 100% user-editable profiles (~/.config/local-llm-dock/profiles.json) + 1-click Import (`dock-profile.json`)
   - Automatic OpenCode v2/v1 sync (~/.config/opencode/opencode.json) + shared model storage visibility
   - Live GPU VRAM, GPU temperature, and system RAM telemetry
 
 Prerequisite (Ubuntu / Debian):
-  sudo apt install -y gir1.2-ayatanaappindicator3-0.1
+  sudo apt install -y python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1
 """
 
 from __future__ import annotations
@@ -23,15 +24,17 @@ import argparse
 import fcntl
 import json
 import locale
+import math
 import os
 import shlex
 import signal
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
@@ -85,11 +88,11 @@ I18N: Dict[str, Dict[str, str]] = {
         "menu_profiles": "⚙ Configure Profiles…",
         "menu_web": "Open Web Chat",
         "menu_quit": "Quit Dock",
-        "status_on": "● Online · {ctx} · :{port}",
-        "status_busy": "⚡ Busy · {ctx} · :{port}",
+        "status_on": "● Online · {ctx} · 127.0.0.1:{port}/v1",
+        "status_busy": "⚡ Processing · {ctx} · :{port}",
         "status_ext": "● Online (external) · :{port}",
-        "status_starting": "◐ Starting {name} ({ctx})…",
-        "status_stopping": "◐ Releasing GPU VRAM…",
+        "status_starting": "Loading {name} ({ctx})…",
+        "status_stopping": "Releasing GPU VRAM…",
         "status_off": "○ Offline · {ctx} · Port {port}",
         "status_other_on": "○ Standby · ({other} active on GPU)",
         "shared_models_lbl": "Shared Models",
@@ -124,11 +127,11 @@ I18N: Dict[str, Dict[str, str]] = {
         "menu_profiles": "⚙ Configurar Perfis…",
         "menu_web": "Abrir Web Chat",
         "menu_quit": "Sair do Dock",
-        "status_on": "● Online · {ctx} · :{port}",
+        "status_on": "● Online · {ctx} · 127.0.0.1:{port}/v1",
         "status_busy": "⚡ Processando · {ctx} · :{port}",
         "status_ext": "● Online (externo) · :{port}",
-        "status_starting": "◐ Subindo {name} ({ctx})…",
-        "status_stopping": "◐ Liberando VRAM da GPU…",
+        "status_starting": "Carregando {name} ({ctx})…",
+        "status_stopping": "Liberando VRAM da GPU…",
         "status_off": "○ Desligado · {ctx} · Porta {port}",
         "status_other_on": "○ Em espera · ({other} ativo na GPU)",
         "shared_models_lbl": "Modelos Compartilhados",
@@ -169,58 +172,236 @@ def send_notification(title: str, body: str) -> None:
         pass
 
 
-def generate_tray_icons() -> Dict[str, str]:
-    """Generate crisp status PNG tray icons with optional Pillow (graceful stock fallback)."""
-    ICON_DIR.mkdir(parents=True, exist_ok=True)
-    specs = {
-        "off": ((148, 163, 184, 210), (30, 41, 59, 230)),
-        "starting": ((251, 191, 36, 255), (45, 36, 18, 240)),
-        "on": ((52, 211, 153, 255), (15, 42, 46, 240)),
-        "busy": ((56, 189, 248, 255), (18, 34, 62, 240)),
-    }
-    paths: Dict[str, str] = {}
-    try:
-        from PIL import Image, ImageDraw  # type: ignore
-    except Exception:
-        return {k: "utilities-terminal" for k in specs}
+def _draw_four_point_star(
+    draw: Any, cx: float, cy: float, outer_r: float, inner_r: float, fill: tuple[int, int, int, int]
+) -> None:
+    pts: List[tuple[float, float]] = []
+    steps = 14
+    for q in range(4):
+        a0 = q * (math.pi / 2.0) - (math.pi / 2.0)
+        a1 = a0 + (math.pi / 2.0)
+        p0 = (cx + math.cos(a0) * outer_r, cy + math.sin(a0) * outer_r)
+        amid = (a0 + a1) / 2.0
+        p1 = (cx + math.cos(amid) * inner_r, cy + math.sin(amid) * inner_r)
+        p2 = (cx + math.cos(a1) * outer_r, cy + math.sin(a1) * outer_r)
+        for i in range(steps):
+            t = i / float(steps)
+            u = 1.0 - t
+            x = u * u * p0[0] + 2 * u * t * p1[0] + t * t * p2[0]
+            y = u * u * p0[1] + 2 * u * t * p1[1] + t * t * p2[1]
+            pts.append((x, y))
+    draw.polygon(pts, fill=fill)
 
-    for state, (fg, bg) in specs.items():
-        out = ICON_DIR / f"dock-{state}.png"
-        img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(img)
-        draw.ellipse((4, 4, 60, 60), fill=bg, outline=fg, width=4)
-        # 4-point star emblem
-        pts = [
-            (32, 13), (37, 27), (51, 32), (37, 37),
-            (32, 51), (27, 37), (13, 32), (27, 27),
-        ]
-        draw.polygon(pts, fill=fg)
-        img.save(out, format="PNG")
-        paths[state] = str(out)
-    return paths
+
+def _render_dock_logo(state: str, frame: int = 0, size: int = 64) -> Any:
+    """
+    Render the custom Local LLM Dock emblem at 256x256 and downsample via LANCZOS:
+      - Dark Glass squircle with glowing aurora ring & inner radial backlight
+      - Central Glass Dock toggle pill (knob left=OFF, center=STARTING, right=ON/BUSY)
+        with a crisp 4-point AI spark inside the knob
+      - Three bottom engine dock LEDs representing multi-engine home-lab switching
+      - Rotating orbital arc during `starting` (4 frames) and pulsing halo during `busy` (2 frames)
+    """
+    from PIL import Image, ImageDraw, ImageFilter  # type: ignore
+
+    S = 256
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    palettes: Dict[str, Dict[str, Any]] = {
+        "off": {
+            "bg": (16, 22, 36, 255),
+            "ring": (100, 116, 139, 225),
+            "glow": (100, 116, 139, 55),
+            "pill": (38, 49, 71, 255),
+            "pill_outline": (148, 163, 184, 175),
+            "knob": (203, 213, 225, 255),
+            "star": (51, 65, 85, 255),
+            "leds": [(100, 116, 139, 170), (100, 116, 139, 130), (100, 116, 139, 130)],
+            "dot": None,
+        },
+        "starting": {
+            "bg": (24, 20, 22, 255),
+            "ring": (251, 191, 36, 255),
+            "glow": (245, 158, 11, 155),
+            "pill": (120, 72, 24, 255),
+            "pill_outline": (253, 224, 71, 235),
+            "knob": (254, 243, 199, 255),
+            "star": (217, 119, 6, 255),
+            "leds": [(251, 191, 36, 255), (56, 189, 248, 185), (167, 139, 250, 185)],
+            "dot": (251, 191, 36, 255),
+        },
+        "on": {
+            "bg": (13, 19, 36, 255),
+            "ring": (99, 102, 241, 255),
+            "glow": (59, 130, 246, 175),
+            "pill": (59, 130, 246, 255),
+            "pill_outline": (103, 232, 249, 245),
+            "knob": (248, 250, 252, 255),
+            "star": (16, 185, 129, 255),
+            "leds": [(52, 211, 153, 255), (96, 165, 250, 220), (167, 139, 250, 210)],
+            "dot": (16, 185, 129, 255),
+        },
+        "busy": {
+            "bg": (11, 24, 44, 255),
+            "ring": (34, 211, 238, 255) if frame % 2 == 0 else (168, 85, 247, 255),
+            "glow": (34, 211, 238, 210) if frame % 2 == 0 else (139, 92, 246, 210),
+            "pill": (14, 165, 233, 255) if frame % 2 == 0 else (124, 58, 237, 255),
+            "pill_outline": (165, 243, 252, 255),
+            "knob": (255, 255, 255, 255),
+            "star": (56, 189, 248, 255) if frame % 2 == 0 else (168, 85, 247, 255),
+            "leds": [(34, 211, 238, 255), (168, 85, 247, 255), (52, 211, 153, 255)],
+            "dot": (56, 189, 248, 255),
+        },
+    }
+    p = palettes.get(state, palettes["on"])
+
+    # 1. Glass squircle body
+    pad = 18
+    draw.rounded_rectangle((pad, pad, S - pad, S - pad), radius=58, fill=p["bg"], outline=p["ring"], width=10)
+
+    # 2. Inner aurora glow
+    glow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    gd.ellipse((44, 38, S - 44, S - 52), fill=p["glow"])
+    if state in ("on", "busy"):
+        gd.ellipse((116, 112, S - 32, S - 32), fill=(16, 185, 129, 135))
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=24))
+    img = Image.alpha_composite(img, glow)
+    draw = ImageDraw.Draw(img)
+
+    # 3. Animated orbital spinner arc during `starting`
+    if state == "starting":
+        start_deg = (frame * 90) % 360
+        draw.arc((36, 36, S - 36, S - 36), start=start_deg, end=start_deg + 140, fill=(253, 224, 71, 255), width=11)
+        draw.arc((36, 36, S - 36, S - 36), start=start_deg + 180, end=start_deg + 275, fill=(56, 189, 248, 230), width=10)
+    elif state == "busy":
+        start_deg = 25 if frame % 2 == 0 else 205
+        draw.arc((36, 36, S - 36, S - 36), start=start_deg, end=start_deg + 130, fill=(103, 232, 249, 240), width=9)
+
+    # 4. Central Glass Dock toggle pill
+    px0, py0, px1, py1 = 52, 74, S - 52, 152
+    draw.rounded_rectangle((px0, py0, px1, py1), radius=39, fill=p["pill"], outline=p["pill_outline"], width=5)
+
+    # Knob position encodes state visually at a glance!
+    if state == "off":
+        kx = px0 + 39
+    elif state == "starting":
+        # Smooth slide across pill on 4 frames
+        offsets = (px0 + 46, S // 2, px1 - 46, S // 2)
+        kx = offsets[frame % 4]
+    else:
+        kx = px1 - 39
+    ky = (py0 + py1) // 2
+    kr = 29
+    draw.ellipse((kx - kr, ky - kr, kx + kr, ky + kr), fill=p["knob"])
+    _draw_four_point_star(draw, float(kx), float(ky), outer_r=17.0, inner_r=5.2, fill=p["star"])
+
+    # Small active spark on opposite end of pill when ON/BUSY
+    if state in ("on", "busy"):
+        draw.ellipse((px0 + 24, ky - 8, px0 + 40, ky + 8), fill=(224, 242, 254, 220))
+
+    # 5. Three bottom multi-engine dock LEDs
+    led_y = 186
+    for idx, lx in enumerate((92, 128, 164)):
+        active_led = (state == "starting" and idx == (frame % 3)) or (state in ("on", "busy") and idx == 0)
+        r = 10 if active_led else 7
+        col = p["leds"][idx]
+        draw.ellipse((lx - r, led_y - r, lx + r, led_y + r), fill=col)
+
+    # 6. Status badge dot in bottom-right corner
+    if p["dot"] is not None:
+        r_dot = 24
+        dx, dy = S - 38, S - 38
+        draw.ellipse((dx - r_dot - 6, dy - r_dot - 6, dx + r_dot + 6, dy + r_dot + 6), fill=(10, 14, 26, 255))
+        draw.ellipse((dx - r_dot, dy - r_dot, dx + r_dot, dy + r_dot), fill=p["dot"])
+
+    return img.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def generate_tray_icons() -> Dict[str, Any]:
+    """Generate crisp multi-frame status PNGs (64px tray + 128px HD header/app icon)."""
+    fallback = {
+        "off": "media-playback-stop",
+        "on": "emblem-default",
+        "starting_frames": ["emblem-synchronizing"],
+        "busy_frames": ["emblem-synchronizing"],
+        "off_hd": "",
+        "on_hd": "",
+        "starting_hd": [],
+        "busy_hd": [],
+    }
+    try:
+        import PIL  # noqa: F401
+    except Exception:
+        return fallback
+
+    ICON_DIR.mkdir(parents=True, exist_ok=True)
+    out: Dict[str, Any] = {"starting_frames": [], "busy_frames": [], "starting_hd": [], "busy_hd": []}
+
+    for st in ("off", "on"):
+        p64 = ICON_DIR / f"dock-{st}.png"
+        p128 = ICON_DIR / f"dock-{st}-hd.png"
+        _render_dock_logo(st, 0, size=64).save(p64)
+        _render_dock_logo(st, 0, size=128).save(p128)
+        out[st] = str(p64)
+        out[f"{st}_hd"] = str(p128)
+
+    for fr in range(4):
+        p64 = ICON_DIR / f"dock-starting-{fr}.png"
+        p128 = ICON_DIR / f"dock-starting-{fr}-hd.png"
+        _render_dock_logo("starting", fr, size=64).save(p64)
+        _render_dock_logo("starting", fr, size=128).save(p128)
+        out["starting_frames"].append(str(p64))
+        out["starting_hd"].append(str(p128))
+
+    for fr in range(2):
+        p64 = ICON_DIR / f"dock-busy-{fr}.png"
+        p128 = ICON_DIR / f"dock-busy-{fr}-hd.png"
+        _render_dock_logo("busy", fr, size=64).save(p64)
+        _render_dock_logo("busy", fr, size=128).save(p128)
+        out["busy_frames"].append(str(p64))
+        out["busy_hd"].append(str(p128))
+
+    return out
 
 
 def install_autostart(lang: str = "") -> int:
     lang_arg = f" --lang {lang}" if lang in ("en", "pt") else ""
-    exec_cmd = f"python3 {REPO_ROOT / 'scripts' / 'dock_app.py'}{lang_arg}"
+    icons = generate_tray_icons()
+    icon_dir = Path.home() / ".local" / "share" / "icons"
+    icon_dir.mkdir(parents=True, exist_ok=True)
+    icon_field = "utilities-terminal"
+    src_hd = Path(str(icons.get("on_hd") or ""))
+    if src_hd.is_file():
+        dst_icon = icon_dir / "local-llm-dock.png"
+        dst_icon.write_bytes(src_hd.read_bytes())
+        icon_field = str(dst_icon)
+
     tr = I18N[detect_lang(lang)]
-    desktop = (
+    autostart = (
         "[Desktop Entry]\n"
         "Type=Application\n"
         "Name=Local LLM Dock\n"
         f"Comment={tr['desktop_comment']}\n"
-        f"Exec={exec_cmd}\n"
+        f"Exec={sys.executable} {REPO_ROOT / 'scripts' / 'dock_app.py'}{lang_arg}\n"
         f"Path={REPO_ROOT}\n"
-        "Icon=utilities-terminal\n"
+        f"Icon={icon_field}\n"
         "Terminal=false\n"
         "Categories=Development;Utility;\n"
         "X-GNOME-Autostart-enabled=true\n"
     )
-    for dst in (AUTOSTART_DESKTOP, APP_MENU_DESKTOP):
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_text(desktop, encoding="utf-8")
+    app_menu = autostart.replace(
+        f"Exec={sys.executable} {REPO_ROOT / 'scripts' / 'dock_app.py'}{lang_arg}",
+        f"Exec={sys.executable} {REPO_ROOT / 'scripts' / 'dock_app.py'} --show{lang_arg}",
+    )
+    AUTOSTART_DESKTOP.parent.mkdir(parents=True, exist_ok=True)
+    AUTOSTART_DESKTOP.write_text(autostart, encoding="utf-8")
+    APP_MENU_DESKTOP.parent.mkdir(parents=True, exist_ok=True)
+    APP_MENU_DESKTOP.write_text(app_menu, encoding="utf-8")
     print(f"[OK] Installed autostart: {AUTOSTART_DESKTOP}")
     print(f"[OK] Installed app menu : {APP_MENU_DESKTOP}")
+    print(f"[OK] Installed app icon : {icon_field}")
     return 0
 
 
@@ -239,15 +420,26 @@ window.dock-window.shot-backdrop {
     background-image: linear-gradient(145deg, #070b14, #0f172a 55%, #161430);
 }
 .glass-shell {
-    background-image: linear-gradient(160deg, rgba(16, 22, 38, 0.94), rgba(11, 15, 28, 0.96));
+    background-image:
+        radial-gradient(circle at 18% 6%, rgba(139, 92, 246, 0.24), transparent 50%),
+        radial-gradient(circle at 86% 10%, rgba(56, 189, 248, 0.18), transparent 48%),
+        linear-gradient(160deg, rgba(16, 22, 38, 0.94), rgba(11, 15, 28, 0.96));
     border-radius: 18px;
     border: 1px solid rgba(255, 255, 255, 0.14);
     box-shadow: 0 16px 40px rgba(0, 0, 0, 0.62), 0 0 28px rgba(99, 102, 241, 0.22);
     padding: 16px;
 }
 .glass-shell.is-on {
-    border: 1px solid rgba(106, 166, 255, 0.44);
-    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.62), 0 0 32px rgba(99, 102, 241, 0.30), 0 0 18px rgba(52, 211, 153, 0.16);
+    border: 1px solid rgba(106, 166, 255, 0.48);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.62), 0 0 34px rgba(99, 102, 241, 0.34), 0 0 20px rgba(52, 211, 153, 0.18);
+}
+.glass-shell.is-starting {
+    border: 1px solid rgba(251, 191, 36, 0.50);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.62), 0 0 30px rgba(245, 158, 11, 0.28);
+}
+.glass-shell.is-busy {
+    border: 1px solid rgba(56, 189, 248, 0.56);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.62), 0 0 34px rgba(34, 211, 238, 0.32);
 }
 .title-main {
     color: #f8fafc;
@@ -270,48 +462,13 @@ window.dock-window.shot-backdrop {
     font-weight: 700;
     letter-spacing: 1px;
 }
-.profile-tab {
-    background-color: rgba(255, 255, 255, 0.04);
-    background-image: none;
-    color: #cbd5e1;
-    border: 1px solid rgba(255, 255, 255, 0.11);
-    border-radius: 10px;
-    padding: 6px 10px;
-    font-size: 11.5px;
-    font-weight: 600;
-    box-shadow: none;
-}
-.profile-tab:hover {
-    border-color: rgba(106, 166, 255, 0.60);
-    background-color: rgba(106, 166, 255, 0.12);
-}
-.profile-tab.selected {
-    background-image: linear-gradient(135deg, rgba(106, 166, 255, 0.26), rgba(155, 123, 255, 0.24));
-    border: 1px solid rgba(139, 178, 255, 0.78);
-    color: #ffffff;
-}
-.profile-tab.running-engine {
-    border-color: rgba(52, 211, 153, 0.78);
-}
-.preset-card {
-    background-color: rgba(255, 255, 255, 0.045);
-    background-image: none;
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    border-radius: 12px;
-    padding: 9px 11px;
-    box-shadow: none;
-}
-.preset-card:hover {
-    background-color: rgba(106, 166, 255, 0.12);
-    border-color: rgba(106, 166, 255, 0.58);
-}
-.preset-card.selected {
-    background-image: linear-gradient(135deg, rgba(106, 166, 255, 0.22), rgba(139, 92, 246, 0.22));
-    border: 1px solid rgba(139, 178, 255, 0.85);
-}
-.card-title { color: #f1f5f9; font-size: 12.5px; font-weight: 700; }
+.card-title { color: #f1f5f9; font-family: "Ubuntu", "Inter", "Sans"; font-size: 12.5px; font-weight: 700; }
 .card-badge { color: #7dd3fc; font-family: "Ubuntu Mono", "Monospace"; font-size: 10.5px; font-weight: 700; }
-.card-sub { color: #94a3b8; font-size: 10.5px; }
+.card-sub { color: #94a3b8; font-family: "Ubuntu", "Inter", "Sans"; font-size: 10.5px; }
+.tab-label { color: #cbd5e1; font-family: "Ubuntu", "Inter", "Sans"; font-size: 11.5px; font-weight: 600; }
+.tab-label.selected { color: #ffffff; }
+.tab-label.running { color: #6ee7b7; }
+.pill-label { color: #e2e8f0; font-family: "Ubuntu", "Inter", "Sans"; font-size: 11px; font-weight: 600; }
 .glass-box {
     background-color: rgba(255, 255, 255, 0.04);
     border: 1px solid rgba(255, 255, 255, 0.10);
@@ -344,27 +501,39 @@ progressbar progress {
     background-image: linear-gradient(90deg, #8b5cf6, #3b82f6 55%, #10b981);
 }
 switch.master-switch {
-    min-width: 54px;
-    min-height: 28px;
+    min-width: 56px;
+    min-height: 30px;
     border-radius: 999px;
     background-color: rgba(255, 255, 255, 0.10);
     background-image: none;
     border: 1px solid rgba(255, 255, 255, 0.22);
     color: transparent;
     font-size: 1px;
+    transition: all 220ms ease;
+}
+switch.master-switch:hover {
+    border: 1px solid rgba(167, 139, 250, 0.85);
+    box-shadow: 0 0 16px rgba(139, 92, 246, 0.45), 0 0 24px rgba(59, 130, 246, 0.25);
 }
 switch.master-switch:checked {
     background-image: linear-gradient(135deg, #8b5cf6, #3b82f6 52%, #10b981);
     border: 1px solid rgba(110, 231, 183, 0.85);
+    box-shadow: 0 0 16px rgba(59, 130, 246, 0.45), 0 0 24px rgba(16, 185, 129, 0.30);
+}
+switch.master-switch.starting {
+    background-image: linear-gradient(135deg, #f59e0b, #fbbf24 55%, #38bdf8);
+    border: 1px solid rgba(253, 224, 71, 0.85);
+    box-shadow: 0 0 16px rgba(245, 158, 11, 0.48);
 }
 switch.master-switch slider {
     min-width: 22px;
     min-height: 22px;
-    margin: 2px;
+    margin: 3px;
     border-radius: 999px;
     background-color: #f8fafc;
     background-image: none;
     border: none;
+    box-shadow: 0 1px 5px rgba(0, 0, 0, 0.45);
 }
 switch.opt-switch {
     min-width: 44px;
@@ -375,10 +544,12 @@ switch.opt-switch {
     border: 1px solid rgba(255, 255, 255, 0.20);
     color: transparent;
     font-size: 1px;
+    transition: all 200ms ease;
 }
 switch.opt-switch:checked {
     background-image: linear-gradient(135deg, #06b6d4, #3b82f6 55%, #8b5cf6);
     border: 1px solid rgba(103, 232, 249, 0.85);
+    box-shadow: 0 0 12px rgba(34, 211, 238, 0.40);
 }
 switch.opt-switch slider {
     min-width: 16px;
@@ -435,7 +606,8 @@ def run_dock(
 
         gi.require_version("Gtk", "3.0")
         gi.require_version("Gdk", "3.0")
-        from gi.repository import Gdk, GLib, Gtk  # type: ignore
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # type: ignore
 
         AppIndicator = None
         if not screenshot_path:
@@ -454,8 +626,8 @@ def run_dock(
         return 1
 
     tr = I18N[detect_lang(lang_override)]
+    icons = generate_tray_icons()
 
-    # Single-instance check (skip in screenshot mode)
     lock_fh = None
     if not screenshot_path:
         lock_fh = LOCK_PATH.open("w", encoding="utf-8")
@@ -475,20 +647,151 @@ def run_dock(
     css_prov.load_from_data(GLASS_CSS)
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css_prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
+    class GlowGlassCard(Gtk.EventBox):
+        """Gemini Glass card/pill with live radial violet -> blue -> cyan pointer glow."""
+
+        def __init__(
+            self,
+            child: Gtk.Widget,
+            on_click: Optional[Callable[[], None]] = None,
+            radius: int = 12,
+            active: bool = False,
+            emerald_ring: bool = False,
+        ) -> None:
+            super().__init__()
+            self.on_click = on_click
+            self.radius = radius
+            self.active = active
+            self.emerald_ring = emerald_ring
+            self.hovered = False
+            self._last_update = 0.0
+
+            self.outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            self.inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            self.inner.pack_start(child, True, True, 0)
+            self.outer.pack_start(self.inner, True, True, 0)
+            self.add(self.outer)
+
+            self.outer_css = Gtk.CssProvider()
+            self.inner_css = Gtk.CssProvider()
+            self.outer.get_style_context().add_provider(self.outer_css, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+            self.inner.get_style_context().add_provider(self.inner_css, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+
+            self.add_events(
+                Gdk.EventMask.POINTER_MOTION_MASK
+                | Gdk.EventMask.ENTER_NOTIFY_MASK
+                | Gdk.EventMask.LEAVE_NOTIFY_MASK
+                | Gdk.EventMask.BUTTON_PRESS_MASK
+            )
+            self.connect("motion-notify-event", self._on_motion)
+            self.connect("enter-notify-event", self._on_enter)
+            self.connect("leave-notify-event", self._on_leave)
+            self.connect("button-press-event", self._on_press)
+            self._apply_idle()
+
+        def _apply_idle(self) -> None:
+            r = self.radius
+            ri = max(4, r - 2)
+            if self.emerald_ring:
+                outer_css = (
+                    f"box {{ border-radius: {r}px; padding: 1.5px; "
+                    "background-image: linear-gradient(135deg, rgba(52, 211, 153, 0.90), "
+                    "rgba(59, 130, 246, 0.85) 55%, rgba(167, 139, 250, 0.85)); "
+                    "box-shadow: 0 0 14px rgba(16, 185, 129, 0.30); }"
+                )
+                inner_css = (
+                    f"box {{ border-radius: {ri}px; background-color: rgba(16, 24, 42, 0.94); "
+                    "background-image: linear-gradient(135deg, rgba(16, 185, 129, 0.18), rgba(59, 130, 246, 0.14)); }"
+                )
+            elif self.active:
+                outer_css = (
+                    f"box {{ border-radius: {r}px; padding: 1.5px; "
+                    "background-image: linear-gradient(135deg, rgba(167, 139, 250, 0.88), "
+                    "rgba(59, 130, 246, 0.82) 55%, rgba(34, 211, 238, 0.85)); "
+                    "box-shadow: 0 0 14px rgba(139, 92, 246, 0.28); }"
+                )
+                inner_css = (
+                    f"box {{ border-radius: {ri}px; background-color: rgba(17, 23, 42, 0.94); "
+                    "background-image: linear-gradient(135deg, rgba(139, 92, 246, 0.18), rgba(59, 130, 246, 0.12)); }"
+                )
+            else:
+                outer_css = (
+                    f"box {{ border-radius: {r}px; padding: 1px; "
+                    "background-color: rgba(255, 255, 255, 0.11); background-image: none; box-shadow: none; }"
+                )
+                inner_css = (
+                    f"box {{ border-radius: {ri}px; background-color: rgba(15, 20, 35, 0.88); background-image: none; }}"
+                )
+            self.outer_css.load_from_data(outer_css.encode("utf-8"))
+            self.inner_css.load_from_data(inner_css.encode("utf-8"))
+
+        def _apply_hover(self, x: float, y: float) -> None:
+            r = self.radius
+            ri = max(4, r - 2)
+            px, py = int(x), int(y)
+            outer_css = (
+                f"box {{ border-radius: {r}px; padding: 1.5px; "
+                f"background-image: radial-gradient(circle at {px}px {py}px, "
+                "rgba(196, 132, 252, 0.98), rgba(59, 130, 246, 0.92) 44%, "
+                "rgba(34, 211, 238, 0.42) 76%, rgba(255, 255, 255, 0.12)); "
+                "box-shadow: 0 0 16px rgba(139, 92, 246, 0.40), 0 0 24px rgba(59, 130, 246, 0.22); }"
+            )
+            inner_css = (
+                f"box {{ border-radius: {ri}px; background-color: rgba(16, 22, 40, 0.92); "
+                f"background-image: radial-gradient(circle at {px}px {py}px, "
+                "rgba(139, 92, 246, 0.28), rgba(59, 130, 246, 0.16) 50%, transparent 84%); }"
+            )
+            self.outer_css.load_from_data(outer_css.encode("utf-8"))
+            self.inner_css.load_from_data(inner_css.encode("utf-8"))
+
+        def _on_enter(self, _w: Any, ev: Any) -> bool:
+            self.hovered = True
+            if self.on_click is not None:
+                win = self.get_window()
+                if win:
+                    win.set_cursor(Gdk.Cursor.new_from_name(self.get_display(), "pointer"))
+            self._apply_hover(ev.x, ev.y)
+            return False
+
+        def _on_motion(self, _w: Any, ev: Any) -> bool:
+            if not self.hovered:
+                return False
+            now = time.monotonic()
+            if now - self._last_update < 0.025:
+                return False
+            self._last_update = now
+            self._apply_hover(ev.x, ev.y)
+            return False
+
+        def _on_leave(self, *_args: Any) -> bool:
+            self.hovered = False
+            win = self.get_window()
+            if win:
+                win.set_cursor(None)
+            self._apply_idle()
+            return False
+
+        def _on_press(self, _w: Any, ev: Any) -> bool:
+            if ev.button == 1 and self.on_click is not None:
+                self.on_click()
+                return True
+            return False
+
     class ProfileEditorDialog(Gtk.Dialog):
-        def __init__(self, parent: Gtk.Window, store: DockStore, on_saved: Any) -> None:
+        def __init__(self, parent: Gtk.Window, store: DockStore, on_saved: Any, on_closed: Any) -> None:
             super().__init__(title=tr["editor_title"], transient_for=parent, flags=0)
             self.store = store
             self.on_saved = on_saved
+            self.on_closed = on_closed
             self.set_default_size(760, 620)
             self.get_style_context().add_class("editor-dialog")
             self.current_id: str = store.active_profile_id
+            self.connect("destroy", lambda _w: self.on_closed())
 
             box = self.get_content_area()
             box.set_border_width(12)
             box.set_spacing(10)
 
-            # Shared models storage bar
             st_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             st_lbl = Gtk.Label(label=f"{tr['shared_models_lbl']}:")
             self.shared_entry = Gtk.Entry()
@@ -509,7 +812,6 @@ def run_dock(
             paned = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
             box.pack_start(paned, True, True, 0)
 
-            # Left: profile list + buttons
             left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             left.set_size_request(195, -1)
             self.listbox = Gtk.ListBox()
@@ -532,7 +834,6 @@ def run_dock(
                 left.pack_start(b, False, False, 0)
             paned.pack_start(left, False, False, 0)
 
-            # Right: scrollable form
             rscroll = Gtk.ScrolledWindow()
             rscroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
             form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7)
@@ -596,11 +897,7 @@ def run_dock(
             self.show_all()
 
         def _pick_dir_into(self, entry: Gtk.Entry) -> None:
-            dlg = Gtk.FileChooserDialog(
-                title="Select Directory",
-                parent=self,
-                action=Gtk.FileChooserAction.SELECT_FOLDER,
-            )
+            dlg = Gtk.FileChooserDialog(title="Select Directory", parent=self, action=Gtk.FileChooserAction.SELECT_FOLDER)
             dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OPEN, Gtk.ResponseType.OK)
             if dlg.run() == Gtk.ResponseType.OK and dlg.get_filename():
                 entry.set_text(dlg.get_filename())
@@ -763,49 +1060,70 @@ def run_dock(
 
     class DockGlassWindow(Gtk.Window):
         def __init__(self, ctrl: Any) -> None:
-            super().__init__(title=tr["app_title"])
+            super().__init__(type=Gtk.WindowType.TOPLEVEL)
             self.ctrl = ctrl
+            self._shown_at: float = 0.0
+            self.set_title(tr["app_title"])
             self.set_decorated(False)
             self.set_resizable(False)
             self.set_keep_above(True)
             self.set_skip_taskbar_hint(True)
-            self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
+            self.set_skip_pager_hint(True)
             self.get_style_context().add_class("dock-window")
             screen = self.get_screen()
             visual = screen.get_rgba_visual()
             if visual is not None and screen.is_composited():
                 self.set_visual(visual)
             self.set_app_paintable(True)
-            self.set_size_request(416, -1)
+            self.set_size_request(424, -1)
+
+            self.add_events(Gdk.EventMask.KEY_PRESS_MASK | Gdk.EventMask.FOCUS_CHANGE_MASK)
+            self.connect("delete-event", lambda _w, _e: (self.hide(), True)[1])
+            self.connect("key-press-event", lambda _w, e: (self.hide(), True)[1] if e.keyval == Gdk.KEY_Escape else False)
+            self.connect("focus-out-event", self._on_focus_out)
+
+            outer_pad = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            outer_pad.set_margin_top(10)
+            outer_pad.set_margin_bottom(12)
+            outer_pad.set_margin_start(12)
+            outer_pad.set_margin_end(12)
+            self.add(outer_pad)
 
             self.shell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11)
             self.shell.get_style_context().add_class("glass-shell")
-            self.shell.set_margin_top(6)
-            self.shell.set_margin_bottom(6)
-            self.shell.set_margin_start(6)
-            self.shell.set_margin_end(6)
-            self.add(self.shell)
+            outer_pad.pack_start(self.shell, True, True, 0)
 
-            # Header: Title + Status + Master Switch
+            # Header: Custom Emblem Logo + Title + Animated Spinner/Status + Master Switch
             hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            self.header_icon = Gtk.Image()
+            self.set_header_logo("off", 0)
+            hdr.pack_start(self.header_icon, False, False, 0)
+
             hdr_left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             self.title_lbl = Gtk.Label(label=tr["app_title"], xalign=0)
             self.title_lbl.get_style_context().add_class("title-main")
+
+            st_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+            self.spinner = Gtk.Spinner()
+            self.spinner.set_size_request(13, 13)
             self.status_lbl = Gtk.Label(label="○ Offline", xalign=0)
             self.status_lbl.get_style_context().add_class("title-sub")
+            st_row.pack_start(self.spinner, False, False, 0)
+            st_row.pack_start(self.status_lbl, False, False, 0)
+
             hdr_left.pack_start(self.title_lbl, False, False, 0)
-            hdr_left.pack_start(self.status_lbl, False, False, 0)
+            hdr_left.pack_start(st_row, False, False, 0)
             hdr.pack_start(hdr_left, True, True, 0)
 
             self._ignore_master = False
             self.master_sw = Gtk.Switch()
             self.master_sw.get_style_context().add_class("master-switch")
             self.master_sw.set_valign(Gtk.Align.CENTER)
-            self.master_sw.connect("notify::active", self._on_master_toggled)
+            self.master_sw.connect("state-set", self._on_master_state_set)
             hdr.pack_end(self.master_sw, False, False, 0)
             self.shell.pack_start(hdr, False, False, 0)
 
-            # Engine Profiles Switcher
+            # Engine Profiles Switcher (Gemini Glass pills)
             eng_lbl = Gtk.Label(label=tr["section_engines"], xalign=0)
             eng_lbl.get_style_context().add_class("section-label")
             self.shell.pack_start(eng_lbl, False, False, 0)
@@ -816,7 +1134,7 @@ def run_dock(
             self.profile_bar.set_row_spacing(6)
             self.shell.pack_start(self.profile_bar, False, False, 0)
 
-            # Context Presets Grid (2 columns)
+            # Context Presets Grid (2 columns, Gemini Glass hover cards)
             ctx_lbl = Gtk.Label(label=tr["section_context"], xalign=0)
             ctx_lbl.get_style_context().add_class("section-label")
             self.shell.pack_start(ctx_lbl, False, False, 0)
@@ -837,8 +1155,11 @@ def run_dock(
             tel_lbl = Gtk.Label(label=tr["section_telemetry"], xalign=0)
             tel_lbl.get_style_context().add_class("section-label")
             self.shell.pack_start(tel_lbl, False, False, 0)
-            tel_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-            tel_card.get_style_context().add_class("glass-box")
+            tel_inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            tel_inner.set_margin_top(9)
+            tel_inner.set_margin_bottom(9)
+            tel_inner.set_margin_start(11)
+            tel_inner.set_margin_end(11)
 
             vrow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
             vl = Gtk.Label(label="VRAM", xalign=0)
@@ -851,8 +1172,8 @@ def run_dock(
             vrow.pack_end(self.temp_pill, False, False, 0)
             vrow.pack_end(self.vram_val, False, False, 4)
             self.vram_bar = Gtk.ProgressBar()
-            tel_card.pack_start(vrow, False, False, 0)
-            tel_card.pack_start(self.vram_bar, False, False, 0)
+            tel_inner.pack_start(vrow, False, False, 0)
+            tel_inner.pack_start(self.vram_bar, False, False, 0)
 
             rrow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
             rl = Gtk.Label(label="RAM", xalign=0)
@@ -862,33 +1183,60 @@ def run_dock(
             rrow.pack_start(rl, False, False, 0)
             rrow.pack_end(self.ram_val, False, False, 0)
             self.ram_bar = Gtk.ProgressBar()
-            tel_card.pack_start(rrow, False, False, 0)
-            tel_card.pack_start(self.ram_bar, False, False, 0)
+            tel_inner.pack_start(rrow, False, False, 0)
+            tel_inner.pack_start(self.ram_bar, False, False, 0)
 
             self.shared_lbl = Gtk.Label(label="", xalign=0)
             self.shared_lbl.get_style_context().add_class("card-sub")
-            tel_card.pack_start(self.shared_lbl, False, False, 0)
-            self.shell.pack_start(tel_card, False, False, 0)
+            tel_inner.pack_start(self.shared_lbl, False, False, 0)
+            self.shell.pack_start(GlowGlassCard(tel_inner, on_click=None, radius=13, active=False), False, False, 0)
 
-            # Bottom Action Row
+            # Bottom Action Row (Gemini Glass hover pills)
             act = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            for lbl, cb, primary in (
-                (tr["btn_web"], lambda _b: self.ctrl.open_web(), True),
-                (tr["btn_copy"], lambda _b: self.ctrl.copy_api(), False),
-                (tr["btn_log"], lambda _b: self.ctrl.open_log(), False),
-                (f"⚙ {tr['btn_settings']}", lambda _b: self.ctrl.open_settings(self), False),
-                (tr["btn_close"], lambda _b: self.hide(), False),
+            act.set_homogeneous(True)
+            for lbl_txt, cb, primary in (
+                (tr["btn_web"], lambda: self.ctrl.open_web(), True),
+                (tr["btn_copy"], lambda: self.ctrl.copy_api(), False),
+                (tr["btn_log"], lambda: self.ctrl.open_log(), False),
+                (f"⚙ {tr['btn_settings']}", lambda: self.ctrl.open_settings(self), False),
+                (tr["btn_close"], self.hide, False),
             ):
-                b = Gtk.Button(label=lbl)
-                b.get_style_context().add_class("action-btn")
-                if primary:
-                    b.get_style_context().add_class("primary")
-                b.connect("clicked", cb)
-                act.pack_start(b, True, True, 0)
+                pl = Gtk.Label(label=lbl_txt)
+                pl.set_margin_top(7)
+                pl.set_margin_bottom(7)
+                pl.set_margin_start(4)
+                pl.set_margin_end(4)
+                pl.get_style_context().add_class("pill-label")
+                act.pack_start(GlowGlassCard(pl, on_click=cb, radius=10, active=primary), True, True, 0)
             self.shell.pack_start(act, False, False, 0)
 
-            self.connect("delete-event", lambda _w, _e: (self.hide(), True)[1])
-            self.connect("key-press-event", lambda _w, e: (self.hide(), True)[1] if e.keyval == Gdk.KEY_Escape else False)
+        def set_header_logo(self, state: str, frame: int = 0) -> None:
+            path = ""
+            if state in ("starting", "stopping") and icons.get("starting_hd"):
+                arr = icons["starting_hd"]
+                path = arr[frame % len(arr)]
+            elif state == "busy" and icons.get("busy_hd"):
+                arr = icons["busy_hd"]
+                path = arr[frame % len(arr)]
+            elif state == "on":
+                path = str(icons.get("on_hd") or "")
+            else:
+                path = str(icons.get("off_hd") or "")
+            if path and Path(path).is_file():
+                try:
+                    pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 38, 38, True)
+                    self.header_icon.set_from_pixbuf(pb)
+                except Exception:
+                    pass
+
+        def _on_focus_out(self, *_args: Any) -> bool:
+            if getattr(self.ctrl, "settings_open", False):
+                return False
+            if time.monotonic() - self._shown_at < 0.30:
+                return False
+            if self.get_visible():
+                self.hide()
+            return False
 
         def position_top_right(self) -> None:
             try:
@@ -898,51 +1246,63 @@ def run_dock(
                     mon = disp.get_monitor(0)
                 if mon is not None:
                     geo = mon.get_geometry()
-                    alloc = self.get_allocation()
-                    w = max(alloc.width, 428)
-                    self.move(geo.x + geo.width - w - 18, geo.y + 42)
+                    _min_w, nat_w = self.get_preferred_width()
+                    w = max(424, nat_w)
+                    self.move(geo.x + geo.width - w - 12, geo.y + 38)
             except Exception:
                 pass
 
-        def _on_master_toggled(self, sw: Any, _pspec: Any) -> None:
+        def _on_master_state_set(self, _sw: Any, desired: bool) -> bool:
             if self._ignore_master:
-                return
-            if sw.get_active():
+                return False
+            if desired:
                 self.ctrl.start_selected_async()
             else:
                 self.ctrl.stop_async()
+            return True
 
         def rebuild_profile_controls(self, store: DockStore, running_id: Optional[str]) -> None:
             active = store.get_profile()
             sel_ctx = store.get_selected_ctx(active)
             tstate = store.get_toggle_state(active)
 
-            # 1. Profile Tabs
+            # 1. Profile Tabs (Gemini Glass)
             for ch in self.profile_bar.get_children():
                 self.profile_bar.remove(ch)
             for p in store.profiles:
-                dot = "● " if p.id == running_id else ""
-                btn = Gtk.Button(label=f"{dot}{p.name}")
-                sc = btn.get_style_context()
-                sc.add_class("profile-tab")
-                if p.id == active.id:
-                    sc.add_class("selected")
-                if p.id == running_id:
-                    sc.add_class("running-engine")
-                btn.connect("clicked", lambda _b, pid=p.id: self.ctrl.select_profile(pid))
-                self.profile_bar.add(btn)
+                is_run = p.id == running_id
+                is_sel = p.id == active.id
+                dot = "● " if is_run else ""
+                lbl = Gtk.Label(label=f"{dot}{p.name}")
+                lbl.set_margin_top(6)
+                lbl.set_margin_bottom(6)
+                lbl.set_margin_start(10)
+                lbl.set_margin_end(10)
+                lsc = lbl.get_style_context()
+                lsc.add_class("tab-label")
+                if is_sel:
+                    lsc.add_class("selected")
+                if is_run:
+                    lsc.add_class("running")
+                card = GlowGlassCard(
+                    lbl,
+                    on_click=lambda pid=p.id: self.ctrl.select_profile(pid),
+                    radius=10,
+                    active=is_sel,
+                    emerald_ring=is_run,
+                )
+                self.profile_bar.add(card)
             self.profile_bar.show_all()
 
-            # 2. Context Presets Grid
+            # 2. Context Presets Grid (Gemini Glass)
             for ch in self.preset_grid.get_children():
                 self.preset_grid.remove(ch)
             for idx, pr in enumerate(active.presets):
-                btn = Gtk.Button()
-                sc = btn.get_style_context()
-                sc.add_class("preset-card")
-                if pr.ctx == sel_ctx:
-                    sc.add_class("selected")
                 vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                vb.set_margin_top(8)
+                vb.set_margin_bottom(8)
+                vb.set_margin_start(10)
+                vb.set_margin_end(10)
                 top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
                 tl = Gtk.Label(label=pr.label, xalign=0)
                 tl.get_style_context().add_class("card-title")
@@ -956,9 +1316,13 @@ def run_dock(
                     nl = Gtk.Label(label=pr.note, xalign=0)
                     nl.get_style_context().add_class("card-sub")
                     vb.pack_start(nl, False, False, 0)
-                btn.add(vb)
-                btn.connect("clicked", lambda _b, c=pr.ctx: self.ctrl.select_ctx(c))
-                self.preset_grid.attach(btn, idx % 2, idx // 2, 1, 1)
+                card = GlowGlassCard(
+                    vb,
+                    on_click=lambda c=pr.ctx: self.ctrl.select_ctx(c),
+                    radius=12,
+                    active=(pr.ctx == sel_ctx),
+                )
+                self.preset_grid.attach(card, idx % 2, idx // 2, 1, 1)
             self.preset_grid.show_all()
 
             # 3. Dynamic Toggles
@@ -969,7 +1333,10 @@ def run_dock(
                 self.toggles_box.show()
                 for tog in active.toggles:
                     row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-                    row.get_style_context().add_class("glass-box")
+                    row.set_margin_top(8)
+                    row.set_margin_bottom(8)
+                    row.set_margin_start(11)
+                    row.set_margin_end(11)
                     tb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
                     tl = Gtk.Label(label=tog.label, xalign=0)
                     tl.get_style_context().add_class("card-title")
@@ -985,7 +1352,7 @@ def run_dock(
                     sw.connect("notify::active", lambda s, _p, k=tog.key: self.ctrl.set_toggle(k, s.get_active()))
                     row.pack_start(tb, True, True, 0)
                     row.pack_end(sw, False, False, 0)
-                    self.toggles_box.pack_start(row, False, False, 0)
+                    self.toggles_box.pack_start(GlowGlassCard(row, on_click=None, radius=12, active=False), False, False, 0)
                 self.toggles_box.show_all()
             else:
                 self.toggles_lbl.hide()
@@ -1005,43 +1372,72 @@ def run_dock(
             ram_used: Optional[float],
             ram_avail: Optional[float],
             ram_tot: Optional[float],
+            anim_frame: int = 0,
         ) -> None:
             ctx_s = format_ctx_short(ctx)
-            is_this_running = (running_profile is not None and running_profile.id == profile.id and state in ("on", "busy", "starting")) or external_online
+            is_this_managed = running_profile is not None and running_profile.id == profile.id
+            is_this_running = (is_this_managed and state in ("on", "busy", "starting")) or external_online
 
             self.title_lbl.set_text(profile.name)
             st_sc = self.status_lbl.get_style_context()
+            sh_sc = self.shell.get_style_context()
+            sw_sc = self.master_sw.get_style_context()
             for cls in ("online", "busy", "starting"):
                 st_sc.remove_class(cls)
+            for cls in ("is-on", "is-starting", "is-busy"):
+                sh_sc.remove_class(cls)
+            sw_sc.remove_class("starting")
 
+            logo_state = "off"
+            spinning = False
             if state == "stopping":
                 self.status_lbl.set_text(tr["status_stopping"])
                 st_sc.add_class("starting")
-            elif running_profile is not None and running_profile.id == profile.id and state == "starting":
+                sh_sc.add_class("is-starting")
+                sw_sc.add_class("starting")
+                logo_state = "starting"
+                spinning = True
+            elif is_this_managed and state == "starting":
                 self.status_lbl.set_text(tr["status_starting"].format(name=profile.name, ctx=ctx_s))
                 st_sc.add_class("starting")
-            elif running_profile is not None and running_profile.id == profile.id and state == "busy":
+                sh_sc.add_class("is-starting")
+                sw_sc.add_class("starting")
+                logo_state = "starting"
+                spinning = True
+            elif is_this_managed and state == "busy":
                 self.status_lbl.set_text(tr["status_busy"].format(ctx=ctx_s, port=profile.port))
                 st_sc.add_class("busy")
-            elif running_profile is not None and running_profile.id == profile.id and state == "on":
+                sh_sc.add_class("is-busy")
+                logo_state = "busy"
+            elif is_this_managed and state == "on":
                 self.status_lbl.set_text(tr["status_on"].format(ctx=ctx_s, port=profile.port))
                 st_sc.add_class("online")
+                sh_sc.add_class("is-on")
+                logo_state = "on"
             elif external_online:
                 self.status_lbl.set_text(tr["status_ext"].format(port=profile.port))
                 st_sc.add_class("online")
+                sh_sc.add_class("is-on")
+                logo_state = "on"
             elif running_profile is not None and state in ("on", "busy", "starting"):
                 self.status_lbl.set_text(tr["status_other_on"].format(other=running_profile.name))
+                logo_state = "off"
             else:
                 self.status_lbl.set_text(tr["status_off"].format(ctx=ctx_s, port=profile.port))
+                logo_state = "off"
 
-            sh_sc = self.shell.get_style_context()
-            if is_this_running:
-                sh_sc.add_class("is-on")
+            if spinning:
+                self.spinner.show()
+                self.spinner.start()
             else:
-                sh_sc.remove_class("is-on")
+                self.spinner.stop()
+                self.spinner.hide()
+
+            self.set_header_logo(logo_state, anim_frame)
 
             self._ignore_master = True
             self.master_sw.set_active(is_this_running)
+            self.master_sw.set_state(is_this_running)
             self._ignore_master = False
 
             if vram_used is not None and vram_tot:
@@ -1078,20 +1474,26 @@ def run_dock(
                 self.shared_lbl.set_text(f"{tr['shared_models_lbl']}: {tr['shared_local']}")
 
         def toggle_visibility(self) -> None:
-            if self.is_visible():
+            if self.get_visible():
                 self.hide()
             else:
+                self._shown_at = time.monotonic()
                 self.show_all()
+                # Re-hide spinner if not currently spinning
+                if not self.spinner.get_property("active"):
+                    self.spinner.hide()
                 self.position_top_right()
                 self.present()
 
-    # Screenshot mode (headless-safe English capture for docs)
+    # Screenshot mode (English preview for docs)
     if screenshot_path:
         store = DockStore(active_profile_id="strata-qwen4", profiles=build_sample_profiles())
         if screenshot_profile and any(p.id == screenshot_profile for p in store.profiles):
             store.active_profile_id = screenshot_profile
 
         class _ShotCtrl:
+            settings_open = False
+
             def select_profile(self, _pid: str) -> None:
                 pass
 
@@ -1137,6 +1539,7 @@ def run_dock(
             ram_tot=31.2,
         )
         win.show_all()
+        win.spinner.hide()
         win.position_top_right()
         shot_rc = [1]
 
@@ -1166,8 +1569,10 @@ def run_dock(
         def __init__(self) -> None:
             self.store = load_dock_store()
             self.mgr = DockEngineManager()
-            self.icons = generate_tray_icons()
             self.external_online: Dict[str, bool] = {}
+            self.settings_open: bool = False
+            self._anim_frame: int = 0
+            self._last_icon_path: str = ""
             self.panel = DockGlassWindow(self)
             self.panel.rebuild_profile_controls(self.store, running_id=None)
 
@@ -1175,17 +1580,18 @@ def run_dock(
             if AppIndicator is not None:
                 self.indicator = AppIndicator.Indicator.new(
                     "local-llm-dock",
-                    self.icons["off"],
+                    str(icons["off"]),
                     AppIndicator.IndicatorCategory.APPLICATION_STATUS,
                 )
                 self.indicator.set_status(AppIndicator.IndicatorStatus.ACTIVE)
+                self.indicator.set_title("Local LLM Dock")
                 self._rebuild_menu()
 
             if show_on_start:
-                self.panel.show_all()
-                self.panel.position_top_right()
+                self.panel.toggle_visibility()
 
             GLib.timeout_add(2000, self._poll_tick)
+            GLib.timeout_add(220, self._anim_tick)
             self._poll_tick()
 
         def _rebuild_menu(self) -> None:
@@ -1218,6 +1624,33 @@ def run_dock(
             menu.append(it_quit)
             menu.show_all()
             self.indicator.set_menu(menu)
+            # Middle-click (scroll wheel click) on tray icon toggles Glass Panel open/closed!
+            self.indicator.set_secondary_activate_target(it_open)
+
+        def _set_tray_icon(self, icon_path: str, desc: str) -> None:
+            if self.indicator is None or not icon_path or icon_path == self._last_icon_path:
+                return
+            self._last_icon_path = icon_path
+            self.indicator.set_icon_full(icon_path, desc)
+
+        def _anim_tick(self) -> bool:
+            """Drives smooth multi-frame tray + header emblem animations during starting/stopping/busy."""
+            st = self.mgr.state
+            if st in ("starting", "stopping"):
+                self._anim_frame = (self._anim_frame + 1) % 4
+                frames = icons.get("starting_frames") or [icons["off"]]
+                self._set_tray_icon(str(frames[self._anim_frame % len(frames)]), "starting")
+                if self.panel.get_visible():
+                    self.panel.set_header_logo("starting", self._anim_frame)
+            elif st == "busy":
+                # Pulse every ~440ms (every 2 ticks)
+                self._anim_frame = (self._anim_frame + 1) % 4
+                idx = (self._anim_frame // 2) % 2
+                frames = icons.get("busy_frames") or [icons["on"]]
+                self._set_tray_icon(str(frames[idx % len(frames)]), "busy")
+                if self.panel.get_visible():
+                    self.panel.set_header_logo("busy", idx)
+            return True
 
         def _menu_toggle_profile(self, pid: str) -> None:
             self.select_profile(pid)
@@ -1255,7 +1688,7 @@ def run_dock(
             tstate = self.store.get_toggle_state(prof)
 
             def _worker() -> None:
-                GLib.idle_add(self._refresh_ui)
+                GLib.idle_add(self._on_lifecycle_change)
                 ok, msg = self.mgr.start_profile_sync(
                     prof, ctx, tstate, on_status=lambda _s: GLib.idle_add(self._refresh_ui)
                 )
@@ -1272,7 +1705,7 @@ def run_dock(
 
         def stop_async(self) -> None:
             def _worker() -> None:
-                GLib.idle_add(self._refresh_ui)
+                GLib.idle_add(self._on_lifecycle_change)
                 self.mgr.stop_sync(wait_vram=False)
                 send_notification(tr["notif_off"], tr["notif_off_body"])
                 GLib.idle_add(self._on_lifecycle_change)
@@ -1305,7 +1738,13 @@ def run_dock(
             webbrowser.open(lp.as_uri())
 
         def open_settings(self, parent: Gtk.Window) -> None:
-            ProfileEditorDialog(parent, self.store, on_saved=self._on_lifecycle_change)
+            self.settings_open = True
+            ProfileEditorDialog(
+                parent,
+                self.store,
+                on_saved=self._on_lifecycle_change,
+                on_closed=lambda: setattr(self, "settings_open", False),
+            )
 
         def _poll_tick(self) -> bool:
             def _bg() -> None:
@@ -1352,16 +1791,13 @@ def run_dock(
                 ram_used=ru,
                 ram_avail=ra,
                 ram_tot=rt,
+                anim_frame=self._anim_frame,
             )
-            if self.indicator is not None:
-                icon_key = "off"
-                if self.mgr.state in ("starting", "stopping"):
-                    icon_key = "starting"
-                elif self.mgr.state == "busy":
-                    icon_key = "busy"
-                elif self.mgr.state == "on" or any(self.external_online.values()):
-                    icon_key = "on"
-                self.indicator.set_icon_full(self.icons[icon_key], icon_key)
+            if self.mgr.state == "on" or any(self.external_online.values()):
+                if self.mgr.state not in ("starting", "stopping", "busy"):
+                    self._set_tray_icon(str(icons["on"]), "on")
+            elif self.mgr.state == "off":
+                self._set_tray_icon(str(icons["off"]), "off")
             return False
 
         def _refresh_ui(self) -> bool:
@@ -1397,7 +1833,6 @@ def main() -> int:
 
     if args.import_lab:
         store = load_dock_store()
-        # Replace matching profile ID cleanly if already imported from the same lab, else add
         raw_path = Path(args.import_lab).expanduser().resolve()
         manifest = raw_path if raw_path.is_file() else (raw_path / "dock-profile.json")
         raw_id = str(json.loads(manifest.read_text(encoding="utf-8")).get("id") or "")
