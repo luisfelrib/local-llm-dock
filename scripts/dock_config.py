@@ -132,7 +132,7 @@ class EngineProfile:
     accent: str = "#6aa6ff"
     working_dir: str = ""
     host: str = "127.0.0.1"
-    port: int = 8080
+    port: int = 19240
     health_url: str = "http://127.0.0.1:{port}/v1/models"
     models_url: str = "http://127.0.0.1:{port}/v1/models"
     api_base_url: str = "http://127.0.0.1:{port}/v1"
@@ -164,7 +164,7 @@ class EngineProfile:
             presets = [ProfilePreset(id="default", label=f"{dctx // 1024}K", ctx=dctx)]
         toggles = [ProfileToggle.from_dict(t) for t in (raw.get("toggles") or []) if isinstance(t, dict)]
         default_ctx = int(raw.get("default_ctx") or presets[0].ctx)
-        port = int(raw.get("port", 8080) or 8080)
+        port = int(raw.get("port", 19240) or 19240)
         return cls(
             id=pid,
             name=name,
@@ -328,7 +328,7 @@ def build_sample_profiles() -> List[EngineProfile]:
                 "repo_url": "https://github.com/luisfelrib/qwen4-turing-lab",
                 "accent": "#9b7bff",
                 "working_dir": "~/projects/qwen4-turing-lab",
-                "port": 8080,
+                "port": 19240,
                 "health_url": "http://127.0.0.1:{port}/health",
                 "models_url": "http://127.0.0.1:{port}/v1/models",
                 "api_base_url": "http://127.0.0.1:{port}/v1",

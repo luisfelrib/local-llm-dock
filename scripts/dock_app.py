@@ -889,7 +889,7 @@ def run_dock(
             self.e_name = _add_entry("Profile Name")
             self.e_sub = _add_entry("Subtitle")
             self.e_cwd = _add_entry("Working Directory (server repo folder)", browse_dir=True)
-            self.e_port = _add_entry("API Port (e.g. 19238 or 8080)")
+            self.e_port = _add_entry("API Port (e.g. 19238 or 19240)")
             self.e_web = _add_entry("Web Chat URL (e.g. http://127.0.0.1:19239 or http://127.0.0.1:{port})")
             self.e_health = _add_entry("Health URL (e.g. http://127.0.0.1:{port}/v1/models)")
             self.e_cmd = _add_entry("Start Command (placeholders: {port}, {ctx}, {vision}, {cyber}, ...)")
@@ -1048,7 +1048,7 @@ def run_dock(
                     "name": f"Custom LLM #{idx}",
                     "subtitle": "OpenAI-compatible local server",
                     "working_dir": str(Path.home()),
-                    "port": 8080 + idx,
+                    "port": 19240 + idx,
                     "start_cmd": ["llama-server", "-m", "model.gguf", "--port", "{port}", "-c", "{ctx}"],
                     "presets": [{"label": "32K", "ctx": 32768, "speed_hint": "", "note": "Default"}],
                 }

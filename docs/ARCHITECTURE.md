@@ -31,7 +31,7 @@ flowchart TB
 
     subgraph LABS["Plug-and-Play Engine Labs (dock-profile.json)"]
         STRATA["strata-lab<br/>JetBrains Strata (:19238) + web_chat.py (:19239)"]
-        QWEN4["qwen4-turing-lab<br/>llama.cpp / ik_llama.cpp (:8080)"]
+        QWEN4["qwen4-turing-lab<br/>llama.cpp / ik_llama.cpp (:19240)"]
         CUSTOM["Custom Server<br/>vLLM / llama-server / Docker (:port)"]
     end
 
@@ -57,13 +57,13 @@ flowchart TB
 
 ## 3. Exclusive GPU VRAM Handoff Sequence
 
-Switching from `qwen4-turing-lab` (`llama.cpp` on `:8080`) to `strata-lab` (`Strata` on `:19238` + `web_chat.py` on `:19239`) never collides on a 12 GB GPU:
+Switching from `qwen4-turing-lab` (`llama.cpp` on `:19240`) to `strata-lab` (`Strata` on `:19238` + `web_chat.py` on `:19239`) never collides on a 12 GB GPU:
 
 ```mermaid
 sequenceDiagram
     actor User
     participant Dock as local-llm-dock
-    participant Old as Active Engine (llama.cpp :8080)
+    participant Old as Active Engine (llama.cpp :19240)
     participant GPU as NVIDIA GPU (nvidia-smi)
     participant New as Target Engine (Strata :19238)
     participant Web as web_chat.py (:19239)

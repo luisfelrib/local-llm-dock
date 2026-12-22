@@ -108,7 +108,7 @@ Drop a `dock-profile.json` in the root of any local inference repo so `local-llm
   "id": "my-local-model",
   "name": "Qwen3.5 · 9B",
   "subtitle": "Fast daily coding model (llama.cpp)",
-  "port": 8081,
+  "port": 19242,
   "health_url": "http://127.0.0.1:{port}/health",
   "api_base_url": "http://127.0.0.1:{port}/v1",
   "web_url": "http://127.0.0.1:{port}",

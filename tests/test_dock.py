@@ -48,7 +48,7 @@ class TestLocalLLMDock(unittest.TestCase):
             cmd,
             [
                 "python3", "scripts/run_safe.py", "--mode", "server",
-                "--port", "8080", "--strict-port", "--ctx", "262144",
+                "--port", "19240", "--strict-port", "--ctx", "262144",
                 "--vision", "auto", "--cyber-mode", "off",
             ],
         )
@@ -101,7 +101,7 @@ class TestLocalLLMDock(unittest.TestCase):
                         "providers": {
                             "local-llm": {
                                 "type": "openai-compatible",
-                                "settings": {"baseURL": "http://127.0.0.1:8080/v1"},
+                                "settings": {"baseURL": "http://127.0.0.1:19240/v1"},
                                 "models": {
                                     "qwen4-35b-a3b": {
                                         "name": "Qwen4",
