@@ -1505,6 +1505,8 @@ def run_dock(
             if self.get_visible():
                 self.hide()
             else:
+                if hasattr(self.ctrl, "sync_visuals_now"):
+                    self.ctrl.sync_visuals_now()
                 self._shown_at = time.monotonic()
                 self.show_all()
                 # Re-hide spinner if not currently spinning
@@ -1599,10 +1601,15 @@ def run_dock(
             self.mgr = DockEngineManager()
             self.external_online: Dict[str, bool] = {}
             self._poll_lock = threading.Lock()
+            self._poll_pending: bool = False
             self.settings_open: bool = False
             self._anim_frame: int = 0
+            self._last_anim_state: str = "off"
             self._last_icon_path: str = ""
             self._last_menu_sig: Any = None
+            self._last_telemetry: tuple[
+                Optional[float], Optional[float], Optional[int], Optional[float], Optional[float], Optional[float]
+            ] = (None, None, None, None, None, None)
             self.panel = DockGlassWindow(self)
             self.panel.rebuild_profile_controls(self.store, running_id=None)
 
@@ -1621,7 +1628,7 @@ def run_dock(
                 self.panel.toggle_visibility()
 
             GLib.timeout_add(2000, self._poll_tick)
-            GLib.timeout_add(220, self._anim_tick)
+            GLib.timeout_add(340, self._anim_tick)
             self._poll_tick()
 
         def _rebuild_menu(self) -> None:
@@ -1667,15 +1674,34 @@ def run_dock(
             # Middle-click (scroll wheel click) on tray icon toggles Glass Panel open/closed!
             self.indicator.set_secondary_activate_target(it_open)
 
-        def _set_tray_icon(self, icon_path: str, desc: str) -> None:
-            if self.indicator is None or not icon_path or icon_path == self._last_icon_path:
+        def _set_tray_icon(self, icon_path: str, desc: str, force: bool = False) -> None:
+            if self.indicator is None or not icon_path:
+                return
+            if (not force) and icon_path == self._last_icon_path:
                 return
             self._last_icon_path = icon_path
             self.indicator.set_icon_full(icon_path, desc)
 
+        def _confirm_settled_icon(self) -> bool:
+            """Re-assert settled tray icon once after leaving an animated state (prevents GNOME Shell stale frames)."""
+            st, _, _ = self.mgr.snapshot()
+            if st in ("starting", "stopping", "busy"):
+                return False
+            if st == "on" or any(self.external_online.values()):
+                self._set_tray_icon(str(icons["on"]), "on", force=True)
+            else:
+                self._set_tray_icon(str(icons["off"]), "off", force=True)
+            return False
+
+        def sync_visuals_now(self, force_icon: bool = False) -> None:
+            vu, vt, tc, ru, ra, rt = self._last_telemetry
+            self._apply_poll(vu, vt, tc, ru, ra, rt, force_icon=force_icon)
+
         def _anim_tick(self) -> bool:
             """Drives smooth multi-frame tray + header emblem animations during starting/stopping/busy."""
-            st = self.mgr.state
+            st, _, _ = self.mgr.snapshot()
+            prev = self._last_anim_state
+            self._last_anim_state = st
             if st in ("starting", "stopping"):
                 self._anim_frame = (self._anim_frame + 1) % 4
                 frames = icons.get("starting_frames") or [icons["off"]]
@@ -1683,17 +1709,22 @@ def run_dock(
                 if self.panel.get_visible():
                     self.panel.set_header_logo("starting", self._anim_frame)
             elif st == "busy":
-                # Pulse every ~440ms (every 2 ticks)
+                # Pulse every ~680ms (every 2 ticks)
                 self._anim_frame = (self._anim_frame + 1) % 4
                 idx = (self._anim_frame // 2) % 2
                 frames = icons.get("busy_frames") or [icons["on"]]
                 self._set_tray_icon(str(frames[idx % len(frames)]), "busy")
                 if self.panel.get_visible():
                     self.panel.set_header_logo("busy", idx)
-            elif st == "on" or any(self.external_online.values()):
-                self._set_tray_icon(str(icons["on"]), "on")
             else:
-                self._set_tray_icon(str(icons["off"]), "off")
+                leaving_anim = prev in ("starting", "stopping", "busy")
+                if leaving_anim:
+                    self.sync_visuals_now(force_icon=True)
+                    GLib.timeout_add(450, self._confirm_settled_icon)
+                elif st == "on" or any(self.external_online.values()):
+                    self._set_tray_icon(str(icons["on"]), "on")
+                else:
+                    self._set_tray_icon(str(icons["off"]), "off")
             return True
 
         def _menu_toggle_profile(self, pid: str) -> None:
@@ -1770,6 +1801,10 @@ def run_dock(
         def _on_lifecycle_change(self) -> bool:
             self.panel.rebuild_profile_controls(self.store, running_id=self.mgr.running_profile_id)
             self._rebuild_menu()
+            self.sync_visuals_now(force_icon=True)
+            st, _, _ = self.mgr.snapshot()
+            if st not in ("starting", "stopping", "busy"):
+                GLib.timeout_add(450, self._confirm_settled_icon)
             self._refresh_ui()
             return False
 
@@ -1804,32 +1839,37 @@ def run_dock(
         def _poll_tick(self) -> bool:
             def _bg() -> None:
                 if not self._poll_lock.acquire(blocking=False):
+                    self._poll_pending = True
                     return
                 try:
-                    _, vu, vt, tc = get_gpu_telemetry()
-                    ru, ra, rt = get_ram_telemetry()
-                    ext_map: Dict[str, bool] = {}
+                    while True:
+                        self._poll_pending = False
+                        _, vu, vt, tc = get_gpu_telemetry()
+                        ru, ra, rt = get_ram_telemetry()
+                        ext_map: Dict[str, bool] = {}
 
-                    # Reconcile if a managed server exited unexpectedly outside stop_sync
-                    self.mgr.reconcile_exited()
+                        # Reconcile if a managed server exited unexpectedly outside stop_sync
+                        self.mgr.reconcile_exited()
 
-                    for p in list(self.store.profiles):
-                        cur_state, cur_run_id, managed_alive = self.mgr.snapshot()
-                        if cur_run_id == p.id and cur_state in ("starting", "stopping"):
-                            # Never misclassify our own booting/stopping server as an external server
-                            ext_map[p.id] = False
-                            continue
-                        is_managed_target = cur_run_id == p.id and managed_alive
-                        st, mid = probe_profile(p, timeout_s=0.6, allow_tcp_busy=is_managed_target)
-                        post_state, post_run_id, post_alive = self.mgr.snapshot()
-                        if post_run_id == p.id and (post_alive or post_state in ("starting", "stopping")):
-                            if post_alive and post_state in ("on", "busy"):
-                                self.mgr.update_live_probe(p.id, st, mid)
-                            ext_map[p.id] = False
-                        else:
-                            ext_map[p.id] = st in ("idle", "busy")
-                    self.external_online = ext_map
-                    GLib.idle_add(self._apply_poll, vu, vt, tc, ru, ra, rt)
+                        for p in list(self.store.profiles):
+                            cur_state, cur_run_id, managed_alive = self.mgr.snapshot()
+                            if cur_run_id == p.id and cur_state in ("starting", "stopping"):
+                                # Never misclassify our own booting/stopping server as an external server
+                                ext_map[p.id] = False
+                                continue
+                            is_managed_target = cur_run_id == p.id and managed_alive
+                            st, mid = probe_profile(p, timeout_s=0.6, allow_tcp_busy=is_managed_target)
+                            post_state, post_run_id, post_alive = self.mgr.snapshot()
+                            if post_run_id == p.id and (post_alive or post_state in ("starting", "stopping")):
+                                if post_alive and post_state in ("on", "busy"):
+                                    self.mgr.update_live_probe(p.id, st, mid)
+                                ext_map[p.id] = False
+                            else:
+                                ext_map[p.id] = st in ("idle", "busy")
+                        self.external_online = ext_map
+                        GLib.idle_add(self._apply_poll, vu, vt, tc, ru, ra, rt)
+                        if not self._poll_pending:
+                            break
                 finally:
                     self._poll_lock.release()
 
@@ -1844,13 +1884,16 @@ def run_dock(
             ru: Optional[float],
             ra: Optional[float],
             rt: Optional[float],
+            force_icon: bool = False,
         ) -> bool:
+            self._last_telemetry = (vu, vt, tc, ru, ra, rt)
             prof = self.store.get_profile()
-            run_prof = next((p for p in self.store.profiles if p.id == self.mgr.running_profile_id), None)
+            cur_state, cur_run_id, _ = self.mgr.snapshot()
+            run_prof = next((p for p in self.store.profiles if p.id == cur_run_id), None)
             self.panel.update_telemetry_and_status(
                 profile=prof,
                 running_profile=run_prof,
-                state=self.mgr.state,
+                state=cur_state,
                 ctx=self.store.get_selected_ctx(prof),
                 external_online=self.external_online.get(prof.id, False),
                 vram_used=vu,
@@ -1864,21 +1907,21 @@ def run_dock(
 
             # Keep left-click indicator menu 100% synced whenever live state changes
             sig = (
-                self.mgr.state,
-                self.mgr.running_profile_id,
+                cur_state,
+                cur_run_id,
                 tuple((p.id, bool(self.external_online.get(p.id, False))) for p in self.store.profiles),
             )
             if sig != self._last_menu_sig:
                 self._last_menu_sig = sig
                 self._rebuild_menu()
-                self.panel.rebuild_profile_controls(self.store, running_id=self.mgr.running_profile_id)
+                self.panel.rebuild_profile_controls(self.store, running_id=cur_run_id)
 
-            if self.mgr.state in ("starting", "stopping", "busy"):
+            if cur_state in ("starting", "stopping", "busy"):
                 pass  # driven smoothly by _anim_tick
-            elif self.mgr.state == "on" or any(self.external_online.values()):
-                self._set_tray_icon(str(icons["on"]), "on")
+            elif cur_state == "on" or any(self.external_online.values()):
+                self._set_tray_icon(str(icons["on"]), "on", force=force_icon)
             else:
-                self._set_tray_icon(str(icons["off"]), "off")
+                self._set_tray_icon(str(icons["off"]), "off", force=force_icon)
             return False
 
         def _refresh_ui(self) -> bool:
