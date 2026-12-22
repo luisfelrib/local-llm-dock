@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 390" width="900" height="390" role="img" aria-label="Local LLM Home Lab High-Level Architecture">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#090d1a"/>
+      <stop offset="100%" stop-color="#11182d"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#8b5cf6"/>
+      <stop offset="50%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrowPurple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/>
+    </marker>
+  </defs>
+
+  <rect x="2" y="2" width="896" height="386" rx="18" fill="url(#bg)" stroke="#334155" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="28" y="34" fill="#f8fafc" font-family="ui-sans-serif, system-ui, Ubuntu, sans-serif" font-size="16" font-weight="800">LOCAL LLM HOME LAB — HIGH-LEVEL ARCHITECTURE</text>
+  <text x="872" y="34" fill="#64748b" font-family="ui-monospace, Menlo, monospace" font-size="11" text-anchor="end">Zero Pip · Exclusive GPU · Shared XDG Storage</text>
+  <line x1="28" y1="46" x2="872" y2="46" stroke="url(#accentGrad)" stroke-opacity="0.45" stroke-width="1.2"/>
+
+  <!-- ROW 1: Control Plane (left) + Clients (right) -->
+  <!-- local-llm-dock -->
+  <rect x="28" y="64" width="415" height="92" rx="14" fill="#161f38" stroke="#8b5cf6" stroke-width="1.6"/>
+  <rect x="42" y="76" width="128" height="20" rx="10" fill="#8b5cf6" fill-opacity="0.22"/>
+  <text x="106" y="90" fill="#ddd6fe" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" text-anchor="middle">CONTROL PLANE</text>
+  <text x="44" y="118" fill="#f8fafc" font-family="ui-sans-serif, system-ui, sans-serif" font-size="17" font-weight="800">local-llm-dock (GNOME Glass Tray)</text>
+  <text x="44" y="139" fill="#94a3b8" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">profiles.json · Exclusive GPU Handoff · Live VRAM/RAM/Temp</text>
+
+  <!-- Clients -->
+  <rect x="485" y="64" width="387" height="92" rx="14" fill="#131c33" stroke="#38bdf8" stroke-width="1.4"/>
+  <rect x="499" y="76" width="136" height="20" rx="10" fill="#38bdf8" fill-opacity="0.18"/>
+  <text x="567" y="90" fill="#bae6fd" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" text-anchor="middle">CLIENTS &amp; AGENTS</text>
+  <text x="501" y="118" fill="#f8fafc" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15.5" font-weight="700">OpenCode v2 · Web Chat · Terminal TUI</text>
+  <text x="501" y="139" fill="#94a3b8" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">Auto-synced baseURL, model ID, context &amp; Vision input</text>
+
+  <!-- Arrow: Control Plane -> OpenCode Sync -->
+  <line x1="443" y1="110" x2="482" y2="110" stroke="#a78bfa" stroke-width="1.8" marker-end="url(#arrowPurple)"/>
+  <text x="462" y="102" fill="#c4b5fd" font-family="ui-monospace, monospace" font-size="9.5" text-anchor="middle">sync</text>
+
+  <!-- Connectors down to Engines -->
+  <path d="M 150 156 L 150 186" stroke="#60a5fa" stroke-width="1.8" marker-end="url(#arrowBlue)"/>
+  <path d="M 235 156 L 235 172 L 450 172 L 450 186" stroke="#a78bfa" stroke-width="1.8" fill="none" marker-end="url(#arrowPurple)"/>
+  <path d="M 320 156 L 320 166 L 750 166 L 750 186" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4 3" fill="none" marker-end="url(#arrowBlue)"/>
+
+  <!-- ROW 2: Three Engine Slots -->
+  <!-- Engine 1: strata-lab -->
+  <rect x="28" y="190" width="268" height="94" rx="14" fill="#0f1d36" stroke="#3b82f6" stroke-width="1.6"/>
+  <text x="44" y="213" fill="#60a5fa" font-family="ui-monospace, monospace" font-size="11" font-weight="700">strata-lab · :19238 / :19239</text>
+  <text x="44" y="236" fill="#f8fafc" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="800">JetBrains Strata + DFlash2</text>
+  <text x="44" y="256" fill="#94a3b8" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11.5">116–177 tok/s · 2,318 t/s prefill</text>
+  <text x="44" y="273" fill="#6ee7b7" font-family="ui-monospace, monospace" font-size="10.5">RTX SM &gt;= 8.0 · 304K–500K + Vision</text>
+
+  <!-- Engine 2: qwen4-turing-lab -->
+  <rect x="316" y="190" width="268" height="94" rx="14" fill="#171635" stroke="#a78bfa" stroke-width="1.6"/>
+  <text x="332" y="213" fill="#c4b5fd" font-family="ui-monospace, monospace" font-size="11" font-weight="700">qwen4-turing-lab · :8080</text>
+  <text x="332" y="236" fill="#f8fafc" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="800">llama.cpp &amp; ik_llama.cpp</text>
+  <text x="332" y="256" fill="#94a3b8" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11.5">6 GB Turing · 12 GB RTX · Mac Metal</text>
+  <text x="332" y="273" fill="#fde68a" font-family="ui-monospace, monospace" font-size="10.5">Any GGUF · MTP u32 · Cybersec LoRA</text>
+
+  <!-- Engine 3: Custom Server -->
+  <rect x="604" y="190" width="268" height="94" rx="14" fill="#111827" stroke="#475569" stroke-width="1.4" stroke-dasharray="5 3"/>
+  <text x="620" y="213" fill="#94a3b8" font-family="ui-monospace, monospace" font-size="11" font-weight="700">custom profile · :port</text>
+  <text x="620" y="236" fill="#e2e8f0" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700">Any OpenAI-Compatible Lab</text>
+  <text x="620" y="256" fill="#94a3b8" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11.5">vLLM · llama-server · Inkling · 9B</text>
+  <text x="620" y="273" fill="#7dd3fc" font-family="ui-monospace, monospace" font-size="10.5">Plug via dock-profile.json or UI</text>
+
+  <!-- Connectors down to Shared Storage -->
+  <line x1="162" y1="284" x2="162" y2="306" stroke="#34d399" stroke-width="1.6" marker-end="url(#arrowGreen)"/>
+  <line x1="450" y1="284" x2="450" y2="306" stroke="#34d399" stroke-width="1.6" marker-end="url(#arrowGreen)"/>
+  <line x1="738" y1="284" x2="738" y2="306" stroke="#34d399" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arrowGreen)"/>
+
+  <!-- ROW 3: Shared XDG Model Storage -->
+  <rect x="28" y="310" width="844" height="60" rx="14" fill="#0d2224" stroke="#10b981" stroke-width="1.6"/>
+  <rect x="44" y="328" width="150" height="24" rx="12" fill="#10b981" fill-opacity="0.20"/>
+  <text x="119" y="344" fill="#a7f3d0" font-family="ui-monospace, monospace" font-size="11" font-weight="700" text-anchor="middle">SHARED XDG STORAGE</text>
+  <text x="212" y="336" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="13.5" font-weight="700">~/.local/share/llm-models</text>
+  <text x="212" y="355" fill="#94a3b8" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">Symlinked into ./models/* · 10.73 GiB Engram hardlinked once (0 B duplicated) · Shared mmproj &amp; LoRA</text>
+</svg>

@@ -16,9 +16,9 @@
 
 <p>
   <a href="#companion-inference-labs-plug--play">Companion Labs</a> ·
+  <a href="#high-level-architecture">Architecture</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#what-it-does">Features</a> ·
-  <a href="#writing-a-dock-profilejson-for-your-own-lab">Custom Profiles</a> ·
   <a href="#key-make-commands">Commands</a>
 </p>
 
@@ -43,6 +43,16 @@ Instead of hardcoding a desktop tray into every inference repository, `local-llm
 | **[strata-lab](https://github.com/luisfelrib/strata-lab)** | **JetBrains Strata + Slim DFlash2** (`SM >= 8.0` RTX, 12–32 GB VRAM, 304K–500K + Vision ON, Dark-Glass Web Chat) | **`116–177 tok/s`** decode · **`1,664–2,318 tok/s`** prefill · **`101 tok/s` @ `328.7K` filled** | `make import-lab LAB=../strata-lab` |
 | **[qwen4-turing-lab](https://github.com/luisfelrib/qwen4-turing-lab)** | **Mainline `llama.cpp` + `ik_llama.cpp`** (6 GB GTX Turing `SM 7.5` to 24 GB RTX & macOS, generic GGUFs, `<100 ms` Cybersec LoRA toggle) | **`68–101 tok/s`** (`12 GB`) · **`38–42 tok/s`** (`6 GB Turing`) | `make import-lab LAB=../qwen4-turing-lab` |
 | **Any Custom Server** | `vLLM`, `ollama`, `llama-server`, custom Python/Docker command | Whatever your server delivers | Click **`⚙ Profiles → + New`** in the Glass Panel |
+
+---
+
+## High-Level Architecture
+
+<p align="center">
+  <img src="docs/assets/architecture.svg" alt="Local LLM Home Lab high-level architecture diagram" width="880" />
+</p>
+
+Full module organization and exclusive GPU handoff sequence diagrams (Mermaid): **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
 ---
 
