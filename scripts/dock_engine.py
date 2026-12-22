@@ -161,7 +161,10 @@ class DockEngineManager:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
         self.running_profile_id: Optional[str] = None
+        self.running_port: int = 0
+        self.running_host: str = "127.0.0.1"
         self.running_ctx: int = 0
         self.running_model_id: Optional[str] = None
         self.state: str = "off"  # 'off' | 'starting' | 'on' | 'busy' | 'stopping'
@@ -177,18 +180,17 @@ class DockEngineManager:
         return DOCK_LOG_DIR / f"{safe}.log"
 
     def is_managed_running(self) -> bool:
-        return self._proc is not None and self._proc.poll() is None
+        with self._lock:
+            return self._proc is not None and self._proc.poll() is None
 
-    def stop_sync(self, wait_vram: bool = True) -> None:
-        self._cancel_event.set()
+    def _stop_inner(self, wait_vram: bool = True) -> None:
         with self._lock:
             self.state = "stopping"
             comp = self._companion_proc
             proc = self._proc
             lf = self._log_fh
-            self._companion_proc = None
-            self._proc = None
-            self._log_fh = None
+            port = self.running_port
+            host = self.running_host
         _terminate_process_group(comp, wait_s=4.0)
         _terminate_process_group(proc, wait_s=12.0)
         if lf is not None:
@@ -196,18 +198,36 @@ class DockEngineManager:
                 lf.close()
             except Exception:
                 pass
+        # Wait briefly until the listening TCP port is completely released so poll never sees a stale socket
+        if port > 0:
+            for _ in range(25):
+                if not is_tcp_open(host, port, timeout_s=0.15):
+                    break
+                time.sleep(0.2)
         if wait_vram:
-            # Wait briefly for GPU memory to drop before switching engines
             for _ in range(25):
                 _, vu, vt, _ = get_gpu_telemetry()
                 if vu is None or vt is None or vu < max(2.2, vt * 0.25):
                     break
                 time.sleep(0.4)
         with self._lock:
+            self._companion_proc = None
+            self._proc = None
+            self._log_fh = None
             self.running_profile_id = None
+            self.running_port = 0
             self.running_ctx = 0
             self.running_model_id = None
             self.state = "off"
+
+    def stop_sync(self, wait_vram: bool = True) -> None:
+        # Signal any in-progress startup loop to abort immediately, then serialize teardown
+        self._cancel_event.set()
+        with self._lock:
+            if self.state in ("on", "busy", "starting"):
+                self.state = "stopping"
+        with self._lifecycle_lock:
+            self._stop_inner(wait_vram=wait_vram)
 
     def start_profile_sync(
         self,
@@ -217,101 +237,106 @@ class DockEngineManager:
         on_status: Optional[Callable[[str], None]] = None,
     ) -> Tuple[bool, str]:
         """Start `profile` exclusively (stopping any other managed profile first)."""
-        if self.is_managed_running():
-            if on_status:
-                on_status("Stopping previous engine…")
-            self.stop_sync(wait_vram=True)
+        self._cancel_event.set()
+        with self._lifecycle_lock:
+            if self.is_managed_running():
+                if on_status:
+                    on_status("Stopping previous engine…")
+                self._stop_inner(wait_vram=True)
 
-        self._cancel_event.clear()
-        cwd_path = Path(profile.working_dir).expanduser().resolve() if profile.working_dir else Path.home()
-        if not cwd_path.is_dir():
-            msg = f"Working directory not found: {cwd_path}"
-            self.last_error = msg
-            return False, msg
-
-        argv = render_command(profile.start_cmd, profile, ctx, toggle_state)
-        if not argv:
-            msg = f"Profile '{profile.name}' has an empty start command."
-            self.last_error = msg
-            return False, msg
-
-        log_path = self.log_path_for(profile.id)
-        lf = log_path.open("w", encoding="utf-8")
-        lf.write(f"[local-llm-dock] cwd={cwd_path}\n[local-llm-dock] cmd={' '.join(argv)}\n\n")
-        lf.flush()
-
-        with self._lock:
-            self.running_profile_id = profile.id
-            self.running_ctx = ctx
-            self.running_model_id = None
-            self.state = "starting"
-            self.last_error = ""
-            self._log_fh = lf
-            try:
-                self._proc = subprocess.Popen(
-                    argv,
-                    cwd=str(cwd_path),
-                    stdout=lf,
-                    stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                )
-            except Exception as exc:
-                lf.write(f"[local-llm-dock] failed to spawn: {exc}\n")
-                lf.close()
-                self._log_fh = None
-                self.running_profile_id = None
-                self.state = "off"
-                self.last_error = str(exc)
-                return False, str(exc)
-
-        if on_status:
-            on_status(f"Starting {profile.name}…")
-
-        # Wait up to 180s for Strata (~35s) or llama.cpp (~5-15s) to expose its HTTP API
-        ready_model: Optional[str] = None
-        for _ in range(360):
-            if self._cancel_event.is_set():
-                self.stop_sync(wait_vram=False)
-                return False, "Cancelled"
-            proc = self._proc
-            if proc is None or proc.poll() is not None:
-                rc = proc.returncode if proc is not None else -1
-                self.stop_sync(wait_vram=False)
-                msg = f"{profile.name} exited early (code {rc}). Check log: {log_path}"
+            self._cancel_event.clear()
+            cwd_path = Path(profile.working_dir).expanduser().resolve() if profile.working_dir else Path.home()
+            if not cwd_path.is_dir():
+                msg = f"Working directory not found: {cwd_path}"
                 self.last_error = msg
                 return False, msg
-            st, mid = probe_profile(profile, timeout_s=0.8)
-            if st in ("idle", "busy"):
-                ready_model = mid
-                break
-            time.sleep(0.5)
 
-        if self._proc is None or self._proc.poll() is not None:
-            self.stop_sync(wait_vram=False)
-            return False, f"Timeout waiting for {profile.name} on port {profile.port}"
+            argv = render_command(profile.start_cmd, profile, ctx, toggle_state)
+            if not argv:
+                msg = f"Profile '{profile.name}' has an empty start command."
+                self.last_error = msg
+                return False, msg
 
-        # Spawn optional companion Web UI (e.g. strata-lab's scripts/web_chat.py)
-        if profile.web_companion_cmd:
-            comp_argv = render_command(profile.web_companion_cmd, profile, ctx, toggle_state)
-            try:
-                self._companion_proc = subprocess.Popen(
-                    comp_argv,
-                    cwd=str(cwd_path),
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=True,
-                )
-            except Exception:
-                self._companion_proc = None
+            log_path = self.log_path_for(profile.id)
+            lf = log_path.open("w", encoding="utf-8")
+            lf.write(f"[local-llm-dock] cwd={cwd_path}\n[local-llm-dock] cmd={' '.join(argv)}\n\n")
+            lf.flush()
 
-        with self._lock:
-            self.running_model_id = ready_model
-            self.state = "on"
+            with self._lock:
+                self.running_profile_id = profile.id
+                self.running_port = profile.port
+                self.running_host = profile.host or "127.0.0.1"
+                self.running_ctx = ctx
+                self.running_model_id = None
+                self.state = "starting"
+                self.last_error = ""
+                self._log_fh = lf
+                try:
+                    self._proc = subprocess.Popen(
+                        argv,
+                        cwd=str(cwd_path),
+                        stdout=lf,
+                        stderr=subprocess.STDOUT,
+                        start_new_session=True,
+                    )
+                except Exception as exc:
+                    lf.write(f"[local-llm-dock] failed to spawn: {exc}\n")
+                    lf.close()
+                    self._log_fh = None
+                    self.running_profile_id = None
+                    self.running_port = 0
+                    self.state = "off"
+                    self.last_error = str(exc)
+                    return False, str(exc)
 
-        sync_opencode_config(
-            profile=profile,
-            ctx_size=ctx,
-            live_model_id=ready_model,
-            toggle_state=toggle_state,
-        )
-        return True, f"Ready on port {profile.port}"
+            if on_status:
+                on_status(f"Starting {profile.name}…")
+
+            ready_model: Optional[str] = None
+            ready = False
+            for _ in range(360):
+                if self._cancel_event.is_set():
+                    self._stop_inner(wait_vram=False)
+                    return False, "Cancelled"
+                proc = self._proc
+                if proc is None or proc.poll() is not None:
+                    rc = proc.returncode if proc is not None else -1
+                    self._stop_inner(wait_vram=False)
+                    msg = f"{profile.name} exited early (code {rc}). Check log: {log_path}"
+                    self.last_error = msg
+                    return False, msg
+                st, mid = probe_profile(profile, timeout_s=0.8)
+                if st in ("idle", "busy"):
+                    ready_model = mid
+                    ready = True
+                    break
+                time.sleep(0.5)
+
+            if not ready or self._cancel_event.is_set():
+                self._stop_inner(wait_vram=False)
+                return False, ("Cancelled" if self._cancel_event.is_set() else f"Timeout waiting for {profile.name} on port {profile.port}")
+
+            if profile.web_companion_cmd:
+                comp_argv = render_command(profile.web_companion_cmd, profile, ctx, toggle_state)
+                try:
+                    self._companion_proc = subprocess.Popen(
+                        comp_argv,
+                        cwd=str(cwd_path),
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                except Exception:
+                    self._companion_proc = None
+
+            with self._lock:
+                self.running_model_id = ready_model
+                self.state = "on"
+
+            sync_opencode_config(
+                profile=profile,
+                ctx_size=ctx,
+                live_model_id=ready_model,
+                toggle_state=toggle_state,
+            )
+            return True, f"Ready on port {profile.port}"

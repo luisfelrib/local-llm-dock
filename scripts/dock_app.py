@@ -1584,6 +1584,7 @@ def run_dock(
             self.settings_open: bool = False
             self._anim_frame: int = 0
             self._last_icon_path: str = ""
+            self._last_menu_sig: Any = None
             self.panel = DockGlassWindow(self)
             self.panel.rebuild_profile_controls(self.store, running_id=None)
 
@@ -1615,9 +1616,16 @@ def run_dock(
             menu.append(Gtk.SeparatorMenuItem())
 
             for p in self.store.profiles:
-                running = self.mgr.running_profile_id == p.id and self.mgr.state in ("on", "busy", "starting")
+                is_this = self.mgr.running_profile_id == p.id
                 ext = self.external_online.get(p.id, False)
-                badge = "● ON" if (running or ext) else "○ OFF"
+                if is_this and self.mgr.state == "starting":
+                    badge = "◐ Loading…"
+                elif is_this and self.mgr.state == "stopping":
+                    badge = "◐ Stopping…"
+                elif (is_this and self.mgr.state in ("on", "busy")) or ext:
+                    badge = "● ON"
+                else:
+                    badge = "○ OFF"
                 it = Gtk.MenuItem(label=f"{p.name} · [{badge}] (:{p.port})")
                 it.connect("activate", lambda _m, pid=p.id: self._menu_toggle_profile(pid))
                 menu.append(it)
@@ -1661,9 +1669,15 @@ def run_dock(
                 self._set_tray_icon(str(frames[idx % len(frames)]), "busy")
                 if self.panel.get_visible():
                     self.panel.set_header_logo("busy", idx)
+            elif st == "on" or any(self.external_online.values()):
+                self._set_tray_icon(str(icons["on"]), "on")
+            else:
+                self._set_tray_icon(str(icons["off"]), "off")
             return True
 
         def _menu_toggle_profile(self, pid: str) -> None:
+            if self.mgr.state == "stopping":
+                return
             self.select_profile(pid)
             if self.mgr.running_profile_id == pid and self.mgr.state in ("on", "busy", "starting"):
                 self.stop_async()
@@ -1718,6 +1732,7 @@ def run_dock(
             def _worker() -> None:
                 GLib.idle_add(self._on_lifecycle_change)
                 self.mgr.stop_sync(wait_vram=False)
+                self.external_online.clear()
                 send_notification(tr["notif_off"], tr["notif_off_body"])
                 GLib.idle_add(self._on_lifecycle_change)
 
@@ -1762,15 +1777,31 @@ def run_dock(
                 _, vu, vt, tc = get_gpu_telemetry()
                 ru, ra, rt = get_ram_telemetry()
                 ext_map: Dict[str, bool] = {}
+                cur_state = self.mgr.state
+                cur_run_id = self.mgr.running_profile_id
+                managed_alive = self.mgr.is_managed_running()
+
+                # Reconcile if a managed server exited unexpectedly outside stop_sync
+                if cur_state in ("on", "busy") and not managed_alive:
+                    self.mgr.state = "off"
+                    self.mgr.running_profile_id = None
+                    cur_state = "off"
+                    cur_run_id = None
+
                 for p in self.store.profiles:
+                    if cur_run_id == p.id and cur_state in ("starting", "stopping"):
+                        # Never misclassify our own booting/stopping server as an external server
+                        ext_map[p.id] = False
+                        continue
                     st, mid = probe_profile(p, timeout_s=0.6)
-                    if self.mgr.running_profile_id == p.id and self.mgr.is_managed_running():
+                    if cur_run_id == p.id and managed_alive:
                         if st == "busy":
                             self.mgr.state = "busy"
                         elif st == "idle" and self.mgr.state in ("on", "busy"):
                             self.mgr.state = "on"
                         if mid:
                             self.mgr.running_model_id = mid
+                        ext_map[p.id] = False
                     else:
                         ext_map[p.id] = st in ("idle", "busy")
                 self.external_online = ext_map
@@ -1804,10 +1835,23 @@ def run_dock(
                 ram_tot=rt,
                 anim_frame=self._anim_frame,
             )
-            if self.mgr.state == "on" or any(self.external_online.values()):
-                if self.mgr.state not in ("starting", "stopping", "busy"):
-                    self._set_tray_icon(str(icons["on"]), "on")
-            elif self.mgr.state == "off":
+
+            # Keep left-click indicator menu 100% synced whenever live state changes
+            sig = (
+                self.mgr.state,
+                self.mgr.running_profile_id,
+                tuple((p.id, bool(self.external_online.get(p.id, False))) for p in self.store.profiles),
+            )
+            if sig != self._last_menu_sig:
+                self._last_menu_sig = sig
+                self._rebuild_menu()
+                self.panel.rebuild_profile_controls(self.store, running_id=self.mgr.running_profile_id)
+
+            if self.mgr.state in ("starting", "stopping", "busy"):
+                pass  # driven smoothly by _anim_tick
+            elif self.mgr.state == "on" or any(self.external_online.values()):
+                self._set_tray_icon(str(icons["on"]), "on")
+            else:
                 self._set_tray_icon(str(icons["off"]), "off")
             return False
 

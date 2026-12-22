@@ -15,6 +15,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import dock_config as dc  # noqa: E402
+import dock_engine as de  # noqa: E402
 import git_guard  # noqa: E402
 
 
@@ -140,6 +141,15 @@ class TestLocalLLMDock(unittest.TestCase):
         sample_leak = "/" + "home" + "/alice/projects/a"
         self.assertTrue(git_guard.check_text_lines("x.json", sample_leak, []))
         self.assertEqual(git_guard.check_path("scripts/dock_app.py"), [])
+
+    def test_engine_manager_stop_resets_state_cleanly_to_off(self) -> None:
+        mgr = de.DockEngineManager()
+        mgr.running_profile_id = "strata-qwen4"
+        mgr.state = "on"
+        mgr.stop_sync(wait_vram=False)
+        self.assertEqual(mgr.state, "off")
+        self.assertIsNone(mgr.running_profile_id)
+        self.assertFalse(mgr.is_managed_running())
 
 
 if __name__ == "__main__":
