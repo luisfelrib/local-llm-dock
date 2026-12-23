@@ -578,6 +578,31 @@ def sync_opencode_config(
             if data.get("model") != desired_active:
                 data["model"] = desired_active
                 changed = True
+            # Keep OpenCode v2/v1 per-agent and per-command model bindings in sync with the active local engine
+            # while preserving each agent/command's reasoning variant (e.g. plan=xhigh, build=high, explore=low).
+            prefix = f"{matched_prov_key}/"
+            for section_key in ("agents", "agent", "commands", "command"):
+                section = data.get(section_key)
+                if not isinstance(section, dict):
+                    continue
+                for entry in section.values():
+                    if not isinstance(entry, dict):
+                        continue
+                    mref = entry.get("model")
+                    if isinstance(mref, dict):
+                        if mref.get("providerID") == matched_prov_key and mref.get("model") != desired_model:
+                            mref["model"] = desired_model
+                            changed = True
+                    elif isinstance(mref, str) and mref.startswith(prefix):
+                        suffix = ""
+                        rest = mref[len(prefix):]
+                        if "#" in rest:
+                            _, var = rest.split("#", 1)
+                            suffix = f"#{var}"
+                        updated_ref = f"{prefix}{desired_model}{suffix}"
+                        if mref != updated_ref:
+                            entry["model"] = updated_ref
+                            changed = True
 
     if changed:
         config_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

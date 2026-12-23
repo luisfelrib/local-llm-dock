@@ -132,6 +132,103 @@ class TestLocalLLMDock(unittest.TestCase):
             self.assertEqual(m["limit"]["context"], 311296)
             self.assertEqual(m["capabilities"]["input"], ["text", "image"])
 
+    def test_opencode_sync_updates_agents_and_commands_preserving_variants(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            oc = Path(tmp) / "opencode.json"
+            oc.write_text(
+                json.dumps(
+                    {
+                        "providers": {
+                            "local-llm": {
+                                "type": "openai-compatible",
+                                "settings": {"baseURL": "http://127.0.0.1:19238/v1"},
+                                "models": {
+                                    "qwen4-35b-a3b-ud-q3_k_xl": {
+                                        "name": "Qwen4 · Strata",
+                                        "limit": {"context": 262144, "output": 32768},
+                                        "capabilities": {"input": ["text", "image"]},
+                                    },
+                                    "qwen4-35b-a3b": {
+                                        "name": "Qwen4 · llama.cpp",
+                                        "limit": {"context": 131072, "output": 32768},
+                                        "capabilities": {"input": ["text"]},
+                                    },
+                                },
+                            }
+                        },
+                        "model": "local-llm/qwen4-35b-a3b-ud-q3_k_xl",
+                        "agents": {
+                            "plan": {
+                                "model": {
+                                    "providerID": "local-llm",
+                                    "model": "qwen4-35b-a3b-ud-q3_k_xl",
+                                    "variant": "xhigh",
+                                }
+                            },
+                            "build": {
+                                "model": {
+                                    "providerID": "local-llm",
+                                    "model": "qwen4-35b-a3b-ud-q3_k_xl",
+                                    "variant": "high",
+                                }
+                            },
+                            "external": {
+                                "model": {
+                                    "providerID": "other-provider",
+                                    "model": "keep-me",
+                                    "variant": "high",
+                                }
+                            },
+                        },
+                        "commands": {
+                            "big-picture": {
+                                "template": "Plan $ARGUMENTS",
+                                "agent": "plan",
+                                "model": {
+                                    "providerID": "local-llm",
+                                    "model": "qwen4-35b-a3b-ud-q3_k_xl",
+                                    "variant": "xhigh",
+                                },
+                            },
+                            "legacy-cmd": {
+                                "template": "Run $ARGUMENTS",
+                                "model": "local-llm/qwen4-35b-a3b-ud-q3_k_xl#high",
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            llama = dc.build_sample_profiles()[1]
+            changed = dc.sync_opencode_config(
+                profile=llama,
+                ctx_size=131072,
+                live_model_id="qwen4-35b-a3b",
+                toggle_state={"vision": True},
+                config_path=oc,
+            )
+            self.assertTrue(changed)
+            data = json.loads(oc.read_text(encoding="utf-8"))
+            self.assertEqual(data["model"], "local-llm/qwen4-35b-a3b")
+            self.assertEqual(
+                data["agents"]["plan"]["model"],
+                {"providerID": "local-llm", "model": "qwen4-35b-a3b", "variant": "xhigh"},
+            )
+            self.assertEqual(
+                data["agents"]["build"]["model"],
+                {"providerID": "local-llm", "model": "qwen4-35b-a3b", "variant": "high"},
+            )
+            self.assertEqual(data["agents"]["external"]["model"]["model"], "keep-me")
+            self.assertEqual(
+                data["commands"]["big-picture"]["model"],
+                {"providerID": "local-llm", "model": "qwen4-35b-a3b", "variant": "xhigh"},
+            )
+            self.assertEqual(data["commands"]["legacy-cmd"]["model"], "local-llm/qwen4-35b-a3b#high")
+            self.assertEqual(
+                data["providers"]["local-llm"]["models"]["qwen4-35b-a3b"]["capabilities"]["input"],
+                ["text", "image"],
+            )
+
     def test_shared_models_dir_persistence(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             st = Path(tmp) / "storage.json"
