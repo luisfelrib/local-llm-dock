@@ -498,6 +498,31 @@ class TestLocalLLMDock(unittest.TestCase):
         self.assertIn("--reasoning-effort high", " ".join(cmd))
         self.assertIn("--kv-profile", cmd)
 
+    def test_examples_and_samples_include_strata_nemochonk(self) -> None:
+        ex_path = REPO_ROOT / "examples" / "profiles.example.json"
+        store = dc.load_dock_store(ex_path)
+        nemo = store.get_profile("strata-nemochonk")
+        self.assertEqual(nemo.id, "strata-nemochonk")
+        self.assertEqual(nemo.port, 19242)
+        self.assertEqual(nemo.default_ctx, 65536)
+        cmd = dc.render_command(nemo.start_cmd, nemo, ctx=65536, toggle_state={"thinking_budget": True})
+        self.assertEqual(
+            cmd,
+            [
+                "python3",
+                "scripts/run_nemochonk_safe.py",
+                "--port",
+                "19242",
+                "--strict-port",
+                "--ctx",
+                "65536",
+                "--reasoning-budget",
+                "4096",
+            ],
+        )
+        sample_ids = [p.id for p in dc.build_sample_profiles()]
+        self.assertIn("strata-nemochonk", sample_ids)
+
 
 if __name__ == "__main__":
     unittest.main()

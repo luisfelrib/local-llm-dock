@@ -240,6 +240,74 @@
         "fallback_model_id": "muse-glimmer-1.5-30b",
         "output_limit": 32768
       }
+    },
+    {
+      "id": "strata-nemochonk",
+      "name": "NemoChonk · 95B",
+      "subtitle": "Mistral 5 Nano 95B IQ2_XXS + DMTP-5 (8/8 Code)",
+      "repo_url": "https://github.com/luisfelrib/strata-lab",
+      "accent": "#f59e0b",
+      "working_dir": "~/projects/strata-lab",
+      "host": "127.0.0.1",
+      "port": 19242,
+      "health_url": "http://127.0.0.1:{port}/v1/models",
+      "models_url": "http://127.0.0.1:{port}/v1/models",
+      "api_base_url": "http://127.0.0.1:{port}/v1",
+      "web_url": "http://127.0.0.1:{port}",
+      "start_cmd": [
+        "python3",
+        "scripts/run_nemochonk_safe.py",
+        "--port",
+        "{port}",
+        "--strict-port",
+        "--ctx",
+        "{ctx}",
+        "--reasoning-budget",
+        "{thinking_budget}"
+      ],
+      "web_companion_cmd": [],
+      "default_ctx": 65536,
+      "presets": [
+        {
+          "id": "32k",
+          "label": "32K",
+          "ctx": 32768,
+          "speed_hint": "~58-65 t/s",
+          "note": "Max VRAM Headroom · DMTP-5"
+        },
+        {
+          "id": "64k",
+          "label": "64K",
+          "ctx": 65536,
+          "speed_hint": "~56-65 t/s",
+          "note": "Default · 8/8 Code · >=1.1G Free VRAM"
+        },
+        {
+          "id": "128k",
+          "label": "128K",
+          "ctx": 131072,
+          "speed_hint": "~50-60 t/s",
+          "note": "Extended Context · 32G RAM"
+        }
+      ],
+      "toggles": [
+        {
+          "key": "thinking_budget",
+          "label": "Cap Thinking (4K)",
+          "description": "ON = 4096-tok [THINK] cap (safe for OpenCode/1-shot) · OFF = uncapped",
+          "default": true,
+          "on_value": "4096",
+          "off_value": "0",
+          "sync_opencode_vision": false
+        }
+      ],
+      "opencode": {
+        "enabled": true,
+        "provider_key": "local-llm",
+        "model_id": "auto",
+        "fallback_model_id": "nemochonk-nano-95b-a7b-gsq-rco-iq2_xxs",
+        "output_limit": 32768
+      }
     }
   ],
   "selections": {}

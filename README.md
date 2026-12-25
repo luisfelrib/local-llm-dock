@@ -40,7 +40,8 @@ Instead of hardcoding a desktop tray into every inference repository, `local-llm
 
 | Companion Lab | Engine & Strength | Verified Speed (`RTX 3060 12 GB`) | Plug into Dock |
 | :--- | :--- | :--- | :--- |
-| **[strata-lab](https://github.com/luisfelrib/strata-lab)** | **JetBrains Strata + Slim DFlash2** (`SM >= 8.0` RTX, 12–32 GB VRAM, 304K–500K + Vision ON, Dark-Glass Web Chat) | **`116–177 tok/s`** decode · **`1,664–2,318 tok/s`** prefill · **`101 tok/s` @ `328.7K` filled** | `make import-lab LAB=../strata-lab` |
+| **[strata-lab](https://github.com/luisfelrib/strata-lab)** *(Qwen4)* | **JetBrains Strata + Slim DFlash2** (`SM >= 8.0` RTX, 12–32 GB VRAM, 304K–500K + Vision ON, Dark-Glass Web Chat) | **`116–177 tok/s`** decode · **`1,664–2,318 tok/s`** prefill · **`101 tok/s` @ `328.7K` filled** | `make import-lab LAB=../strata-lab` |
+| **[strata-lab](https://github.com/luisfelrib/strata-lab)** *(NemoChonk 95B)* | **Upstream Strata `0.1.94` + DMTP-5** (`ISTA-DASLab GSQ-RCO IQ2_XXS`, `8/8` coding, OpenCode `tool_calls`, built-in Web UI) | **`56–65 tok/s`** (`64K`, `83–86%` VRAM hit, `>= 1.1 GiB` free VRAM) | `make import-lab LAB=../strata-lab/dock-profile-nemochonk.json` |
 | **[qwen4-turing-lab](https://github.com/luisfelrib/qwen4-turing-lab)** | **Mainline `llama.cpp` + `ik_llama.cpp`** (6 GB GTX Turing `SM 7.5` to 24 GB RTX & macOS, generic GGUFs, `<100 ms` Cybersec LoRA toggle) | **`68–101 tok/s`** (`12 GB`) · **`38–42 tok/s`** (`6 GB Turing`) | `make import-lab LAB=../qwen4-turing-lab` |
 | **Any Custom Server** | `vLLM`, `ollama`, `llama-server`, custom Python/Docker command | Whatever your server delivers | Click **`⚙ Profiles → + New`** in the Glass Panel |
 
@@ -68,8 +69,9 @@ sudo apt install -y python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1
 git clone https://github.com/luisfelrib/local-llm-dock.git
 cd local-llm-dock
 make install-hooks                       # activate deterministic Git privacy & syntax guard
-make import-lab LAB=../strata-lab        # imports strata-lab/dock-profile.json (1 click)
-make import-lab LAB=../qwen4-turing-lab  # imports qwen4-turing-lab/dock-profile.json (1 click)
+make import-lab LAB=../strata-lab                              # imports Qwen4 · Strata (1 click)
+make import-lab LAB=../strata-lab/dock-profile-nemochonk.json  # imports NemoChonk · 95B (1 click)
+make import-lab LAB=../qwen4-turing-lab                        # imports Qwen4 · llama.cpp (1 click)
 make dock-show                           # launches top-bar icon + opens Glass Control Center
 ```
 
